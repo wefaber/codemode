@@ -89,9 +89,9 @@ can exercise the whole flow — including a forced failure — before touching t
 `deploy/codemode-gateway@.service` and `deploy/nginx-mcp.wefaber.net.conf` are the templates; the
 script installs the unit if the host lacks it.
 
-**Cutting `mcp.wefaber.net` over** from the wegraph Worker (PLAN Task 5.4) needs the wegraf move to
-`wegraph.wefaber.net` first (D1): the vhost stays in `sites-available` — written and `nginx -t`-clean
-but not enabled — until that lands. Enabling it is a symlink into `sites-enabled` plus a reload.
+**Reboots.** Only the live slot is `enable`d in systemd (the deploy enables the new live slot and disables the old one after the switch), so a host reboot brings the gateway back on its own. Before this, a reboot left both slots stopped and nginx answered 502.
+
+**What Cloudflare does in front.** `mcp.wefaber.net` is a proxied CNAME to the apex (this VPS), and the route `mcp.wefaber.net/*` runs the Worker `mcp-failover`, which falls back to the tunnel `mcp-pc` when the origin errors. If the gateway is down, the symptom is therefore a Cloudflare `530` (error 1033) rather than a `502`: on the VPS check `systemctl is-active codemode-gateway@<slot>` and `curl -s http://127.0.0.1:<PORT of the slot>/health` first.
 
 ## Budgets
 
