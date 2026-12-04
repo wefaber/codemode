@@ -84,6 +84,13 @@ log 1/7 preflight
 for var in WCM_ADMIN_TOKEN CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD; do
   grep -q "^$var=" "$ENVFILE" || die "$ENVFILE no define $var"
 done
+# La raíz del deploy vive en /srv (de root) y el resto del script escribe ahí sin sudo: se crea una vez, acá.
+# Sin esto el primer deploy moría en el paso 2 con "mkdir: Permission denied" después de pasar el preflight.
+if ! mkdir -p "$ROOT/releases" 2>/dev/null; then
+  sudo -n true || die "no hay sudo sin contraseña para $(id -un): no puedo crear $ROOT"
+  sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT" "$ROOT/releases"
+fi
+[ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (dueño $(stat -c '%U:%G %a' "$ROOT/releases" 2>/dev/null || echo '?'))"
 [ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
 id -nG | tr ' ' '\n' | grep -qx www-data || die "$(id -un) no está en el grupo www-data (nginx no podría leer el socket)"
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/codemode-panel@.service" /etc/systemd/system/codemode-panel@.service
