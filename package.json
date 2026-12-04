@@ -1,6 +1,6 @@
 {
   "name": "codemode",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "prepare": "lefthook install || true",
-    "verify": "bun check && oxlint && bun test",
+    "verify": "bun check && bun check -p apps/panel && oxlint && bun test",
     "lint": "oxlint",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
