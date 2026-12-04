@@ -1,5 +1,5 @@
-import { MAX_BODY_BYTES } from '@wefaber/codemode'
 import { createQuickJsSandbox } from '@wefaber/codemode-sandbox-quickjs'
+import { MAX_ADMIN_BODY } from './admin.ts'
 import { loadConfig } from './config.ts'
 import { openDb } from './db.ts'
 import { createGateway } from './gateway.ts'
@@ -15,10 +15,21 @@ const gateway = createGateway({
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: config.port,
-  maxRequestBodySize: MAX_BODY_BYTES + 1024,
-  fetch: gateway.handler,
+  // Agent bodies are still capped at 64 KB per route; only /admin (a spec.json) may reach 1 MB.
+  maxRequestBodySize: MAX_ADMIN_BODY + 1024,
+  fetch: (request, srv) =>
+    gateway.handler(request, srv.requestIP(request)?.address),
 })
 
+// The panel reaches /admin here; the socket's mode and group (nginx never needs it) are set by the deploy.
+const adminServer = config.adminSocket
+  ? Bun.serve({
+      unix: config.adminSocket,
+      maxRequestBodySize: MAX_ADMIN_BODY + 1024,
+      fetch: gateway.adminHandler,
+    })
+  : null
+
 console.log(
-  `codemode-gateway listening on http://${server.hostname}:${server.port} (db: ${config.dbPath})`,
+  `codemode-gateway listening on http://${server.hostname}:${server.port} (db: ${config.dbPath})${adminServer ? `; admin on unix:${config.adminSocket}` : ''}`,
 )
