@@ -11,12 +11,13 @@ agent ──/mcp, /codemode/*──▶ gateway ──signed identity──▶ pr
 
 ## Routes
 
-| Route                                             | Auth   | What                                                                                          |
-| ------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------- |
-| `POST /mcp`                                       | Bearer | Streamable HTTP MCP, exactly `search` and `execute` (R2)                                      |
-| `POST /codemode/search`, `POST /codemode/execute` | Bearer | Plain HTTP, `{ "code": "..." }` → [SPEC §6](../../docs/SPEC.md) response, plus `x-wcm-run-id` |
-| `GET /catalog`                                    | Bearer | Products and operation counts the token can use. Product URLs never leave the gateway         |
-| `GET /health`, `GET /ready`                       | none   | `{"ok":true}`; ready also checks the database                                                 |
+| Route                                             | Auth   | What                                                                                                                         |
+| ------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp`                                       | Bearer | Streamable HTTP MCP, exactly `search` and `execute` (R2)                                                                     |
+| `POST /codemode/search`, `POST /codemode/execute` | Bearer | Plain HTTP, `{ "code": "..." }` → [SPEC §6](../../docs/SPEC.md) response, plus `x-wcm-run-id`                                |
+| `GET /catalog`                                    | Bearer | Products and operation counts the token can use. Product URLs never leave the gateway                                        |
+| `GET /health`, `GET /ready`                       | none   | `{"ok":true}`; ready also checks the database                                                                                |
+| `/admin/*`                                        | Admin  | JSON for the panel ([D6](../../docs/DECISIONS.md), [docs/PANEL.md](../../docs/PANEL.md)). Local only: 404 from anywhere else |
 
 `search` receives `spec = { products: { <name>: { version, types } }, ops: [{ id, scope, summary, input, output }] }`, already limited to the scopes of the token (R5). `execute` only has the operations the token can use; the rest do not exist in the sandbox.
 
@@ -46,6 +47,7 @@ Each call `await codemode.todo.items.create({ ... })` becomes one `POST <product
 | `WCM_RUNS_PER_MINUTE`    | `60`                | Runs per token, in memory                                                           |
 | `WCM_CALLS_PER_MINUTE`   | `600`               | Calls to products per token, across its runs, in SQLite; over it, `RATE_LIMITED`    |
 | `WCM_MAX_BYTES_PER_DAY`  | `10485760`          | Result bytes per token per day; over it, `RATE_LIMITED`                             |
+| `WCM_ADMIN_SOCKET`       | unset               | Unix socket that serves only `/admin/*` for the panel (D6)                          |
 
 ## Admin (on the host that holds the database)
 
@@ -56,9 +58,17 @@ bun src/cli.ts token create --label hermes --scopes checklist:write,wegraph:read
 echo "$OLD_PRODUCT_TOKEN" | bun src/cli.ts token import --label "mychecklist agent" --scopes checklist:write
 bun src/cli.ts token list
 bun src/cli.ts token revoke <hash-prefix>
+bun src/cli.ts token admin-create --label panel [--days 365]   # for the panel process (D6), scope `admin`
 ```
 
 `catalog publish` validates the spec (ids, scopes, semver), because the gateway builds code and routes from it. A different major than the one on record is refused without `--accept-major`: agents code against the old shape. `token create` prints the token once; only its sha256 is stored. `token import` registers a token a product already issued (`mck_…`) so it keeps working.
+
+### `/admin` (D6)
+
+Answers only to a process on the same host: loopback TCP with none of `x-forwarded-for`, `x-real-ip`, `forwarded`,
+`cf-connecting-ip` (what nginx or Cloudflare add), or the `WCM_ADMIN_SOCKET` unix socket. Anything else gets the same
+`404` as an unknown route. It also needs `Authorization: Bearer wcm_admin_…`: an admin token never authenticates an
+agent route, and an agent token never opens `/admin`. Mutations call the same catalog and token store as this CLI.
 
 ## Deploy
 

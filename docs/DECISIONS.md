@@ -163,3 +163,23 @@ Lo que el plan no fijaba y hubo que decidir:
 5. **Presupuesto**: por token, corridas por minuto (en memoria), llamadas a productos por minuto y bytes de resultado por día (ambos en SQLite, tablas `call_usage` y `usage`). Cada llamada reenviada cuenta una; pasado el límite falla con `RATE_LIMITED` sin tocar al producto. Ventana fija de un minuto calendario (simple y atómica en una sentencia; permite una ráfaga de hasta 2× el límite en el borde entre dos minutos). Default `WCM_CALLS_PER_MINUTE=600`: una corrida admite 50 llamadas (R6) y 60 corridas por minuto podrían hacer 3000, así que 600 es un techo real sin molestar a un uso normal (~60 corridas de 10 llamadas). Se ajusta con la tabla `runs`.
 
 La decisión se revisa con datos de la tabla `runs` (SPEC §9), igual que D2.
+
+---
+
+## D6 — Panel del gateway: app aparte detrás de Access, `/admin` sólo local
+
+**Estado: propuesta** (2026-12-04), implementada en `apps/panel` y `apps/gateway/src/admin.ts`. Se acepta con el merge del PR.
+
+Hace falta gestionar el gateway (catálogo, tokens, runs, presupuestos, salud) sin SSH ni CLI, porque el plan es que todos los productos pasen por él.
+
+1. **El panel es una app propia** (`apps/panel`, `gateway.wefaber.net`, configurable con `PANEL_PUBLIC_URL`), no una ruta del gateway. El gateway sigue siendo un `Bun.serve()` sin UI (D5) y los agentes siguen viendo exactamente `search` y `execute` (R2): el panel no agrega tools ni aparece en el catálogo, y no ejecuta código (D2).
+2. **Login humano con Cloudflare Access**, verificado otra vez en el origen (JWT RS256 contra los certs del team, `aud` e `iss`). Sin `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD` el panel no arranca (salvo `PANEL_DEV_NO_ACCESS=1` en desarrollo). No hay usuarios ni sesiones propias que guardar.
+3. **Un solo escritor.** El panel no abre `gateway.sqlite`: todo pasa por `/admin/*` del gateway, que llama a los mismos `catalog.publish`, `tokens.create` y `tokens.revoke` que el CLI. Una vía de mutación, las mismas validaciones (incluido el rechazo de una major distinta sin confirmación).
+4. **`/admin/*` es JSON plano dentro del handler del gateway**, con el mismo `{ ok:false, error:{ code, message } }`. La regla de la casa pide GraphQL para APIs nuevas; acá no aplica porque D5 fijó el gateway como un solo handler `fetch` sin GraphQL, y `/admin` no es una API pública: la consume un único proceso del mismo host. La API pública del panel sí es GraphQL (Yoga + Pothos sobre Elysia), como el resto de las apps de la casa.
+5. **`/admin` sólo responde en local**: socket TCP de loopback sin `x-forwarded-for`, `x-real-ip`, `forwarded` ni `cf-connecting-ip` (lo que nginx o Cloudflare agregan), o el socket unix `WCM_ADMIN_SOCKET`, que sirve sólo `/admin`. Desde afuera es un 404 indistinguible de una ruta inexistente. Además exige `Authorization: Bearer wcm_admin_…`.
+6. **Token admin en la misma tabla `tokens`**, con el scope único `admin` y prefijo `wcm_admin_`. Así revocar y listar son lo mismo que para los agentes, pero: un token admin nunca autentica en `/mcp`, `/codemode/*` ni `/catalog`; un token de agente nunca abre `/admin`, tenga los scopes que tenga; y el scope `admin` no se le puede dar a un token de agente (ni importado). Se crea sólo desde el host (`token admin-create`) y el panel no lo lista ni lo revoca. Vive en `~/deploy/env/codemode-panel.env` y nunca llega al navegador.
+7. **Unix sockets en producción.** El panel escucha `PANEL_LISTEN=unix:/run/wefaber/codemode-panel-<slot>.sock` y habla con el gateway por `WCM_ADMIN_URL=http://unix:…:/admin`. Sin puertos nuevos. `/run/wefaber` es 0770 `root:www-data` (0750 no deja crear el socket a `hermes`).
+8. **Hashes cortos.** La API devuelve 12 caracteres del sha256 (lo que hace falta para revocar por prefijo) y nunca el hash completo ni el token, salvo el token nuevo una sola vez al crearlo.
+
+Lo que queda fuera de v1: editar límites por token (hoy son globales por env), ejecutar código desde el panel y SSE (el panel consulta cada 15-30 s).
+

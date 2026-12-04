@@ -7,6 +7,7 @@
  *   bun src/cli.ts token import --label <name> --scopes a:read   (token on stdin)
  *   bun src/cli.ts token list
  *   bun src/cli.ts token revoke <hash-prefix>
+ *   bun src/cli.ts token admin-create --label <name> [--days 365]   (for the panel process, D6)
  */
 import { defaultDbPath } from './config.ts'
 import { createCatalog } from './catalog.ts'
@@ -85,6 +86,16 @@ async function main(argv: string[]): Promise<void> {
     console.error(
       'Shown once. Store it in the agent now; only its hash is kept.',
     )
+  } else if (group === 'token' && action === 'admin-create') {
+    const { token, hash } = tokens.createAdmin({
+      label: need(opts, 'label'),
+      expiresAt: expiry(opts),
+    })
+    console.log(`hash:  ${hash.slice(0, 12)}`)
+    console.log(`token: ${token}`)
+    console.error(
+      'Shown once. Put it in ~/deploy/env/codemode-panel.env as WCM_ADMIN_TOKEN; only its hash is kept.',
+    )
   } else if (group === 'token' && action === 'import') {
     const token = (await Bun.stdin.text()).trim()
     if (!token) throw new Error('token import reads the token from stdin')
@@ -107,7 +118,7 @@ async function main(argv: string[]): Promise<void> {
     console.log(`revoked ${t.hash.slice(0, 12)} (${t.label})`)
   } else {
     throw new Error(
-      'usage: catalog publish|list, token create|import|list|revoke (see the header of src/cli.ts)',
+      'usage: catalog publish|list, token create|admin-create|import|list|revoke (see the header of src/cli.ts)',
     )
   }
 }

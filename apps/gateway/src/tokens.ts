@@ -24,6 +24,17 @@ type Row = {
 
 const SCOPE = /^[a-z]+:(read|write|admin)$/
 
+/** The one scope of an admin token (`wcm_admin_…`): it opens `/admin/*` on loopback and nothing an agent uses. */
+export const ADMIN_SCOPE = 'admin'
+
+const bearer = (request: Request) =>
+  parseAuthorization(request.headers.get('authorization'))
+
+const randomHex = (bytes: number) =>
+  [...crypto.getRandomValues(new Uint8Array(bytes))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+
 export const sha256Hex = (text: string): string =>
   new Bun.CryptoHasher('sha256').update(text).digest('hex')
 
@@ -37,6 +48,10 @@ export function parseAuthorization(header: string | null): string | null {
 
 function checkScopes(scopes: readonly string[]): void {
   if (scopes.length === 0) throw new Error('A token needs at least one scope')
+  if (scopes.includes(ADMIN_SCOPE))
+    throw new Error(
+      'The admin scope belongs to admin tokens only (token admin-create)',
+    )
   for (const scope of scopes)
     if (!SCOPE.test(scope))
       throw new Error(
@@ -76,8 +91,9 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     label: string,
     scopes: readonly string[],
     expiresAt: number | null,
+    admin = false,
   ) => {
-    checkScopes(scopes)
+    if (!admin) checkScopes(scopes)
     if (label.trim() === '') throw new Error('A token needs a label')
     const hash = sha256Hex(token)
     insert.run(hash, label, scopes.join(','), expiresAt, now())
@@ -91,9 +107,24 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
       scopes: readonly string[]
       expiresAt?: number | null
     }) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16))
-      const token = `wcm_gateway_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
+      const token = `wcm_gateway_${randomHex(16)}`
       const hash = add(token, opts.label, opts.scopes, opts.expiresAt ?? null)
+      return { token, hash }
+    },
+    /**
+     * A new `wcm_admin_<64 hex>` token for the panel process. It lives in the same table with the single scope
+     * `admin`, so revoking and listing work the same, but it never authenticates an agent and an agent token never
+     * opens `/admin`.
+     */
+    createAdmin(opts: { label: string; expiresAt?: number | null }) {
+      const token = `wcm_admin_${randomHex(32)}`
+      const hash = add(
+        token,
+        opts.label,
+        [ADMIN_SCOPE],
+        opts.expiresAt ?? null,
+        true,
+      )
       return { token, hash }
     },
     /** Registers a token that already exists elsewhere (a product's `mck_…`). Only its hash is kept. */
@@ -107,10 +138,10 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     },
     /** The caller behind `Authorization: Bearer <token>` (or the bare token), or `null` when it is missing, unknown, revoked or expired. */
     authenticate(request: Request): GatewayPrincipal | null {
-      const token = parseAuthorization(request.headers.get('authorization'))
+      const token = bearer(request)
       if (!token) return null
       const row = find.get(sha256Hex(token))
-      if (!row || row.revoked === 1) return null
+      if (!row || row.revoked === 1 || row.scopes === ADMIN_SCOPE) return null
       if (row.expires_at !== null && row.expires_at <= now()) return null
       return {
         tokenId: row.token_hash,
@@ -118,6 +149,17 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
         ctx: null,
         label: row.label,
       }
+    },
+    /** The admin behind `Authorization: Bearer wcm_admin_…`, or `null`. Agent tokens never pass, whatever their scopes. */
+    authenticateAdmin(
+      request: Request,
+    ): { hash: string; label: string } | null {
+      const token = bearer(request)
+      if (!token?.startsWith('wcm_admin_')) return null
+      const row = find.get(sha256Hex(token))
+      if (!row || row.revoked === 1 || row.scopes !== ADMIN_SCOPE) return null
+      if (row.expires_at !== null && row.expires_at <= now()) return null
+      return { hash: row.token_hash, label: row.label }
     },
     list: () => list.all().map(info),
     /** Revokes by hash prefix; the prefix must match exactly one token. */
