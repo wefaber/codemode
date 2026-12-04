@@ -197,7 +197,7 @@ function SignedOut() {
           Hace falta entrar
         </h1>
         <p className="text-body-lg text-muted">
-          El panel se abre por codemode.wefaber.net, detrás de Cloudflare
+          El panel se abre por gateway.wefaber.net, detrás de Cloudflare
           Access. Recargá la página para que Access te pida la cuenta; si ya
           entraste y seguís viendo esto, tu correo no está en la política de la
           aplicación.

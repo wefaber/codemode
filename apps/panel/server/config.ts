@@ -4,7 +4,7 @@ export type Listen = { unix: string } | { hostname: string; port: number }
 export type PanelConfig = {
   /** `PANEL_LISTEN`: `127.0.0.1:4195` in development, `unix:/run/wefaber/codemode-panel-<slot>.sock` on the VPS. */
   listen: Listen
-  /** Where people open the panel (`PANEL_PUBLIC_URL`, https://codemode.wefaber.net on the VPS). Only for logs and links. */
+  /** Where people open the panel (`PANEL_PUBLIC_URL`, https://gateway.wefaber.net on the VPS). Only for logs and links. */
   publicUrl: string
   /**
    * The gateway's admin entry (`WCM_ADMIN_URL`), ending in `/admin`: `http://unix:<socket>:/admin` (nginx notation)
@@ -82,7 +82,7 @@ export function loadConfig(env: Env, version: string): PanelConfig {
   }
   return {
     listen: parseListen(env.PANEL_LISTEN ?? '127.0.0.1:4195'),
-    publicUrl: (env.PANEL_PUBLIC_URL ?? 'https://codemode.wefaber.net').replace(
+    publicUrl: (env.PANEL_PUBLIC_URL ?? 'https://gateway.wefaber.net').replace(
       /\/+$/,
       '',
     ),

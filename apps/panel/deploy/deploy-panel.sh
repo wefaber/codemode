@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blue/green deploy of the Code Mode panel (codemode.wefaber.net). PROPOSED with D6: no workflow calls it yet, and
+# Blue/green deploy of the Code Mode panel (gateway.wefaber.net). PROPOSED with D6: no workflow calls it yet, and
 # it must not run until the human steps in apps/panel/deploy/README.md are done (DNS, cert, Access, env, tmpfiles).
 #
 # Same shape as apps/gateway/deploy/deploy-gateway.sh, on unix sockets instead of ports:
@@ -13,9 +13,9 @@ set -euo pipefail
 
 ROOT=${PANEL_ROOT:-/srv/codemode-panel}
 RUNDIR=${PANEL_RUNDIR:-/run/wefaber}
-CONF=${PANEL_NGINX_CONF:-/etc/nginx/sites-available/codemode.wefaber.net}
-ENABLED=${PANEL_NGINX_ENABLED:-/etc/nginx/sites-enabled/codemode.wefaber.net}
-PUBLIC_URL=${PANEL_PUBLIC_URL:-https://codemode.wefaber.net}
+CONF=${PANEL_NGINX_CONF:-/etc/nginx/sites-available/gateway.wefaber.net}
+ENABLED=${PANEL_NGINX_ENABLED:-/etc/nginx/sites-enabled/gateway.wefaber.net}
+PUBLIC_URL=${PANEL_PUBLIC_URL:-https://gateway.wefaber.net}
 ENVFILE=${PANEL_ENVFILE:-/home/hermes/deploy/env/codemode-panel.env}
 BUN=${PANEL_BUN:-/opt/bun/bun}
 KEEP_RELEASES=${PANEL_KEEP_RELEASES:-5}

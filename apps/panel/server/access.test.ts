@@ -68,7 +68,7 @@ async function setup() {
   const ask = (jwt?: string) =>
     verify(
       new Request(
-        'https://codemode.wefaber.net/graphql',
+        'https://gateway.wefaber.net/graphql',
         jwt ? { headers: { 'cf-access-jwt-assertion': jwt } } : {},
       ),
     )

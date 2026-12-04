@@ -1,11 +1,11 @@
-# Deploy del panel (`codemode.wefaber.net`): propuesto, no aplicado
+# Deploy del panel (`gateway.wefaber.net`): propuesto, no aplicado
 
 Nada de esto está instalado en la VPS. Los archivos de esta carpeta son la propuesta; el orden de abajo es lo que falta
 para que quede live. Ningún paso se hace a mano sobre producción salvo los marcados **humano** (DNS, cert, Access,
 secretos), que no puede hacer un workflow.
 
 ```
-navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx codemode.wefaber.net
+navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gateway.wefaber.net
                                                         │ proxy_pass http://unix:/run/wefaber/codemode-panel-<slot>.sock:/
                                                         ▼
                                           codemode-panel@<slot> (Bun, Elysia + GraphQL)
@@ -24,15 +24,15 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx cod
 | `deploy-panel.sh`                 | lo corre un workflow `deploy-panel.yml` (todavía no existe, ver paso 8)          |
 | `codemode-panel@.service`         | `/etc/systemd/system/` (lo instala el script)                                    |
 | `wefaber-run.conf`                | `/etc/tmpfiles.d/wefaber.conf` (lo instala el script)                            |
-| `nginx-codemode.wefaber.net.conf` | `/etc/nginx/sites-available/codemode.wefaber.net` (humano, con las IPs del host) |
+| `nginx-gateway.wefaber.net.conf` | `/etc/nginx/sites-available/gateway.wefaber.net` (humano, con las IPs del host) |
 
 ## Pasos, en orden
 
-1. **Humano: DNS.** `codemode.wefaber.net` como CNAME **proxied** (nube naranja) al apex, igual que `mcp`. No tocar
+1. **Humano: DNS.** `gateway.wefaber.net` como CNAME **proxied** (nube naranja) al apex, igual que `mcp`. No tocar
    `panel.wefaber.net`: es WePanel (tailnet-only).
-2. **Humano: Cloudflare Access.** Aplicación self-hosted para `codemode.wefaber.net/*` con política por email (o
+2. **Humano: Cloudflare Access.** Aplicación self-hosted para `gateway.wefaber.net/*` con política por email (o
    dominio) de Faku. Anotar el **Application Audience (AUD) tag** y el team domain (`<team>.cloudflareaccess.com`).
-3. **Humano: certificado.** Emitir `/etc/letsencrypt/live/codemode.wefaber.net/` como los otros vhosts (DNS-01 con el
+3. **Humano: certificado.** Emitir `/etc/letsencrypt/live/gateway.wefaber.net/` como los otros vhosts (DNS-01 con el
    token de zona). No hay cert hoy; el vhost no se habilita hasta tenerlo.
 4. **Sockets y permisos.**
    - `/run/wefaber`: `root:www-data`, modo **0770**. El pedido decía 0750, pero con 0750 `hermes` (miembro de
@@ -43,7 +43,7 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx cod
 5. **Token admin del gateway** (en el host que tiene la base):
    ```bash
    cd /srv/codemode/current/apps/gateway
-   WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite /opt/bun/bun src/cli.ts token admin-create --label "panel codemode.wefaber.net" --days 365
+   WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite /opt/bun/bun src/cli.ts token admin-create --label "panel gateway.wefaber.net" --days 365
    ```
    Imprime el token una sola vez; se guarda sólo su sha256 en la tabla `tokens` con scope `admin`. Pegarlo
    directo en el env del paso 6 sin pasarlo por el chat ni por logs. Rotar: crear otro, cambiar el env, reiniciar el
@@ -53,7 +53,7 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx cod
    WCM_ADMIN_TOKEN=wcm_admin_…                       # paso 5
    CF_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com # paso 2
    CF_ACCESS_AUD=<aud tag>                           # paso 2
-   PANEL_PUBLIC_URL=https://codemode.wefaber.net
+   PANEL_PUBLIC_URL=https://gateway.wefaber.net
    WCM_ADMIN_URL=http://unix:/run/wefaber/codemode-gateway.sock:/admin   # ver paso 7
    ```
    `PANEL_LISTEN` lo fija la unit por slot (`unix:/run/wefaber/codemode-panel-<slot>.sock`).
@@ -75,12 +75,12 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx cod
    con `paths: ['apps/panel/**', 'apps/gateway/src/**', 'packages/**']`, que corra
    `bash "$GITHUB_WORKSPACE/apps/panel/deploy/deploy-panel.sh"`. Se agrega recién cuando los pasos 1 a 7 estén
    hechos; antes fallaría en el preflight.
-9. **Humano: vhost.** Copiar `nginx-codemode.wefaber.net.conf` con las IPs del host, `nginx -t`, habilitar y recargar.
+9. **Humano: vhost.** Copiar `nginx-gateway.wefaber.net.conf` con las IPs del host, `nginx -t`, habilitar y recargar.
 10. **Verificación** (no basta el workflow verde):
-    - `curl -sI https://codemode.wefaber.net/` → 302 a `<team>.cloudflareaccess.com` sin sesión.
+    - `curl -sI https://gateway.wefaber.net/` → 302 a `<team>.cloudflareaccess.com` sin sesión.
     - Con sesión: la sección Salud muestra el gateway y cada producto.
     - `curl -s -o /dev/null -w '%{http_code}' https://mcp.wefaber.net/admin/whoami` → `404` (nunca 200).
-    - `curl -s -o /dev/null -w '%{http_code}' --resolve codemode.wefaber.net:443:<IP del host> https://codemode.wefaber.net/graphql -X POST -H 'content-type: application/json' -d '{"query":"{me{email}}"}'` → `401` (sin JWT de Access el origen no contesta datos).
+    - `curl -s -o /dev/null -w '%{http_code}' --resolve gateway.wefaber.net:443:<IP del host> https://gateway.wefaber.net/graphql -X POST -H 'content-type: application/json' -d '{"query":"{me{email}}"}'` → `401` (sin JWT de Access el origen no contesta datos).
 
 ## Puertos y nombres
 

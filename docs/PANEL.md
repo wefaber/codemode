@@ -1,6 +1,6 @@
 # Panel del gateway
 
-`apps/panel`: la consola de operador del gateway de Code Mode, en `codemode.wefaber.net` (configurable con
+`apps/panel`: la consola de operador del gateway de Code Mode, en `gateway.wefaber.net` (configurable con
 `PANEL_PUBLIC_URL`). Decisión y razones: [D6](DECISIONS.md#d6--panel-del-gateway-app-aparte-detrás-de-access-admin-sólo-local).
 
 ## Qué gestiona
@@ -84,7 +84,7 @@ bun run build && WCM_ADMIN_TOKEN=… WCM_ADMIN_URL=http://127.0.0.1:4181/admin P
 | `WCM_ADMIN_TOKEN` | requerido | `wcm_admin_<64 hex>` |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | requeridos | sin ellos no arranca |
 | `PANEL_DEV_NO_ACCESS` | — | `1` sólo en desarrollo |
-| `PANEL_PUBLIC_URL` | `https://codemode.wefaber.net` | logs |
+| `PANEL_PUBLIC_URL` | `https://gateway.wefaber.net` | logs |
 
 ## Deploy
 

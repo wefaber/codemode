@@ -55,7 +55,7 @@ describe('panel config', () => {
       teamDomain: 'wefaber.cloudflareaccess.com',
       aud: 'x',
     })
-    expect(c.publicUrl).toBe('https://codemode.wefaber.net')
+    expect(c.publicUrl).toBe('https://gateway.wefaber.net')
     expect(c.gateway.socket).toBe('/run/wefaber/codemode-gateway.sock')
     expect(
       loadConfig(

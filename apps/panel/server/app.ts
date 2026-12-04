@@ -76,7 +76,7 @@ export function createApp(deps: AppDeps) {
         return failure(
           401,
           'UNAUTHENTICATED',
-          'Entrá por codemode.wefaber.net con tu cuenta de Cloudflare Access',
+          'Entrá por gateway.wefaber.net con tu cuenta de Cloudflare Access',
         )
       // JSON only: a cross-site form cannot send it without a preflight, which this origin never answers.
       if (

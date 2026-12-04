@@ -1,4 +1,4 @@
-# Code Mode panel (codemode.wefaber.net), one instance per slot: codemode-panel@blue, codemode-panel@green.
+# Code Mode panel (gateway.wefaber.net), one instance per slot: codemode-panel@blue, codemode-panel@green.
 # Proposed with apps/panel (D6), not installed on the host yet: see apps/panel/deploy/README.md.
 #
 # Listens on a unix socket (/run/wefaber/codemode-panel-<slot>.sock), never on TCP. nginx connects as www-data, so

@@ -2,7 +2,7 @@
   "name": "@wefaber/codemode-panel",
   "version": "0.1.0",
   "private": true,
-  "description": "Operator panel of the WeFaber Code Mode gateway (codemode.wefaber.net): catalog, tokens, runs, budgets and health over the gateway's loopback /admin API",
+  "description": "Operator panel of the WeFaber Code Mode gateway (gateway.wefaber.net): catalog, tokens, runs, budgets and health over the gateway's loopback /admin API",
   "type": "module",
   "scripts": {
     "dev": "bun scripts/dev.ts",
