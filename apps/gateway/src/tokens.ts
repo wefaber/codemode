@@ -28,7 +28,7 @@ const SCOPE = /^[a-z]+:(read|write|admin)$/
 export const ADMIN_SCOPE = 'admin'
 
 const bearer = (request: Request) =>
-  /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1]
+  parseAuthorization(request.headers.get('authorization'))
 
 const randomHex = (bytes: number) =>
   [...crypto.getRandomValues(new Uint8Array(bytes))]
