@@ -85,6 +85,9 @@ for var in WCM_ADMIN_TOKEN CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD; do
   grep -q "^$var=" "$ENVFILE" || die "$ENVFILE no define $var"
 done
 [ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
+# /srv es de root: el release root no lo crea nadie más, y sin él el mkdir del paso 2 muere con "Permission denied".
+[ -d "$ROOT/releases" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT/releases"
+[ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (revisá el dueño de $ROOT)"
 id -nG | tr ' ' '\n' | grep -qx www-data || die "$(id -un) no está en el grupo www-data (nginx no podría leer el socket)"
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/codemode-panel@.service" /etc/systemd/system/codemode-panel@.service
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/wefaber-run.conf" /etc/tmpfiles.d/wefaber.conf
