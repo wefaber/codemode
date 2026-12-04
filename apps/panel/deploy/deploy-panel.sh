@@ -91,6 +91,7 @@ if ! mkdir -p "$ROOT/releases" 2>/dev/null; then
   sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT" "$ROOT/releases"
 fi
 [ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (dueño $(stat -c '%U:%G %a' "$ROOT/releases" 2>/dev/null || echo '?'))"
+[ -w "$ROOT" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT"
 [ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
 # /srv es de root: el release root no lo crea nadie más, y sin él el mkdir del paso 2 muere con "Permission denied".
 [ -d "$ROOT/releases" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT/releases"
