@@ -38,6 +38,14 @@ const randomHex = (bytes: number) =>
 export const sha256Hex = (text: string): string =>
   new Bun.CryptoHasher('sha256').update(text).digest('hex')
 
+/** Agents often paste the credential into the header without the `Bearer` scheme, so a lone token is accepted too. */
+export function parseAuthorization(header: string | null): string | null {
+  if (header === null) return null
+  const bearer = /^Bearer\s+(\S+)$/i.exec(header)?.[1]
+  if (bearer) return bearer
+  return /^\S+$/.test(header) && !/^Bearer$/i.test(header) ? header : null
+}
+
 function checkScopes(scopes: readonly string[]): void {
   if (scopes.length === 0) throw new Error('A token needs at least one scope')
   if (scopes.includes(ADMIN_SCOPE))
@@ -128,7 +136,7 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     }) {
       return add(opts.token, opts.label, opts.scopes, opts.expiresAt ?? null)
     },
-    /** The caller behind `Authorization: Bearer <token>`, or `null` when it is missing, unknown, revoked or expired. */
+    /** The caller behind `Authorization: Bearer <token>` (or the bare token), or `null` when it is missing, unknown, revoked or expired. */
     authenticate(request: Request): GatewayPrincipal | null {
       const token = bearer(request)
       if (!token) return null
