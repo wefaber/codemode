@@ -19,11 +19,11 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gat
 
 ## Archivos
 
-| Archivo                           | Va a                                                                             |
-| --------------------------------- | -------------------------------------------------------------------------------- |
-| `deploy-panel.sh`                 | lo corre un workflow `deploy-panel.yml` (todavía no existe, ver paso 8)          |
-| `codemode-panel@.service`         | `/etc/systemd/system/` (lo instala el script)                                    |
-| `wefaber-run.conf`                | `/etc/tmpfiles.d/wefaber.conf` (lo instala el script)                            |
+| Archivo                          | Va a                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------- |
+| `deploy-panel.sh`                | lo corre un workflow `deploy-panel.yml` (todavía no existe, ver paso 8)         |
+| `codemode-panel@.service`        | `/etc/systemd/system/` (lo instala el script)                                   |
+| `wefaber-run.conf`               | `/etc/tmpfiles.d/wefaber.conf` (lo instala el script)                           |
 | `nginx-gateway.wefaber.net.conf` | `/etc/nginx/sites-available/gateway.wefaber.net` (humano, con las IPs del host) |
 
 ## Pasos, en orden
