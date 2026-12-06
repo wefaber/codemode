@@ -93,9 +93,13 @@ fi
 [ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (dueño $(stat -c '%U:%G %a' "$ROOT/releases" 2>/dev/null || echo '?'))"
 [ -w "$ROOT" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT"
 [ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
-# /srv es de root: el release root no lo crea nadie más, y sin él el mkdir del paso 2 muere con "Permission denied".
+# /srv es de root: el runner tiene que escribir $ROOT (symlinks blue/green/current del paso 3) y $ROOT/releases.
+# `install -d` sólo cambia el dueño del directorio final, así que $ROOT se asegura aparte: si queda root:root,
+# el `ln` del paso 3 muere con "Permission denied" aunque releases sea del usuario.
+[ -w "$ROOT" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT"
 [ -d "$ROOT/releases" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT/releases"
-[ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (revisá el dueño de $ROOT)"
+[ -w "$ROOT" ] || die "$ROOT no es escribible por $(id -un)"
+[ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un)"
 id -nG | tr ' ' '\n' | grep -qx www-data || die "$(id -un) no está en el grupo www-data (nginx no podría leer el socket)"
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/codemode-panel@.service" /etc/systemd/system/codemode-panel@.service
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/wefaber-run.conf" /etc/tmpfiles.d/wefaber.conf
@@ -109,6 +113,7 @@ rsync -a --delete --exclude .git --exclude node_modules "$REPO/" "$RELEASE/"
 (cd "$RELEASE" && "$BUN" install --frozen-lockfile && cd apps/panel && "$BUN" run build)
 
 log 3/7 apuntar el slot ocioso al release
+STEP="apuntar el slot $IDLE al release"
 ln -sfn "$RELEASE" "$ROOT/.$IDLE.$$"
 mv -Tf "$ROOT/.$IDLE.$$" "$ROOT/$IDLE"
 
