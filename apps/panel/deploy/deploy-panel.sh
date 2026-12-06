@@ -109,6 +109,7 @@ rsync -a --delete --exclude .git --exclude node_modules "$REPO/" "$RELEASE/"
 (cd "$RELEASE" && "$BUN" install --frozen-lockfile && cd apps/panel && "$BUN" run build)
 
 log 3/7 apuntar el slot ocioso al release
+STEP="apuntar el slot $IDLE al release"
 ln -sfn "$RELEASE" "$ROOT/.$IDLE.$$"
 mv -Tf "$ROOT/.$IDLE.$$" "$ROOT/$IDLE"
 
