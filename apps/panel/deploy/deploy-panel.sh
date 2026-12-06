@@ -91,6 +91,7 @@ if ! mkdir -p "$ROOT/releases" 2>/dev/null; then
   sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT" "$ROOT/releases"
 fi
 [ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (dueño $(stat -c '%U:%G %a' "$ROOT/releases" 2>/dev/null || echo '?'))"
+[ -w "$ROOT" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT"
 [ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
 # /srv es de root: el runner tiene que escribir $ROOT (symlinks blue/green/current del paso 3) y $ROOT/releases.
 # `install -d` sólo cambia el dueño del directorio final, así que $ROOT se asegura aparte: si queda root:root,
