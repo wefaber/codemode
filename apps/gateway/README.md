@@ -82,7 +82,9 @@ slots    /srv/codemode/{blue,green} -> release        codemode-gateway@<slot>.se
 live     /srv/codemode/current      -> slot          what nginx proxies
 data     /srv/codemode/data/gateway.sqlite           shared by both slots
 env      ~/deploy/env/codemode-gateway.env           WCM_GATEWAY_SECRET + WCM_GATEWAY_DB (600, never in the repo)
-         ~/deploy/env/codemode-gateway-<slot>.env    PORT of that slot
+         ~/deploy/env/codemode-gateway-<slot>.env    PORT of that slot (+ WCM_ADMIN_SOCKET, see below)
+admin    /run/wefaber/codemode-gateway-<slot>.sock   /admin only, when the slot env sets WCM_ADMIN_SOCKET
+         /run/wefaber/codemode-gateway.sock          stable symlink -> live slot's socket (what the panel dials)
 ```
 
 The deploy starts the new release in the **idle** slot, requires `GET /health` **and** `GET /ready` to
@@ -98,6 +100,8 @@ can exercise the whole flow — including a forced failure — before touching t
 
 `deploy/codemode-gateway@.service` and `deploy/nginx-mcp.wefaber.net.conf` are the templates; the
 script installs the unit if the host lacks it.
+
+**Admin socket (paso 7, issue #29).** When a slot env sets `WCM_ADMIN_SOCKET=/run/wefaber/codemode-gateway-<slot>.sock`, the gateway serves only `/admin/*` on that unix socket (no TCP port, no nginx) and the panel dials the stable symlink `/run/wefaber/codemode-gateway.sock` (`WCM_ADMIN_URL=http://unix:/run/wefaber/codemode-gateway.sock:/admin` in the panel env). The unit creates the socket `0770` (`UMask=0007`; panel and gateway run as the same user) and writes under `ProtectSystem=strict` via `ReadWritePaths=/srv/codemode/data /run/wefaber`. `deploy-gateway.sh` health-checks the idle slot's socket (401 without a token) before switching, repoints the stable symlink at the switch and restores it on rollback; its systemd preflight also installs the shared `/etc/tmpfiles.d/wefaber.conf` so `/run/wefaber` `0770 root:www-data` comes back after a reboot. The unit's `ExecStartPost` recreates the stable symlink at boot, but only when its own slot is the live one (`/srv/codemode/current`). Until a slot env defines `WCM_ADMIN_SOCKET`, `/admin` stays loopback-TCP only and all of this is a no-op — setting the variable is a live-host step (see `apps/panel/deploy/README.md`, paso 7).
 
 **Reboots.** Only the live slot is `enable`d in systemd (the deploy enables the new live slot and disables the old one after the switch), so a host reboot brings the gateway back on its own. Before this, a reboot left both slots stopped and nginx answered 502.
 

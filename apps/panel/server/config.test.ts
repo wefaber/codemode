@@ -23,6 +23,12 @@ describe('panel config', () => {
       socket: '/run/wefaber/codemode-gateway.sock',
       baseUrl: 'http://localhost/admin',
     })
+    expect(
+      parseAdminUrl('http://unix:/run/wefaber/codemode-gateway.sock:/admin/'),
+    ).toEqual({
+      socket: '/run/wefaber/codemode-gateway.sock',
+      baseUrl: 'http://localhost/admin',
+    })
     expect(parseAdminUrl('http://127.0.0.1:4171/admin/')).toEqual({
       socket: null,
       baseUrl: 'http://127.0.0.1:4171/admin',
