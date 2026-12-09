@@ -73,7 +73,7 @@ start_slot() {
   fi
 }
 
-switch_nginx() {  # rewrite the upstream port; no-op while the vhost is not enabled
+switch_nginx() {  # rewrite the upstream port; no-op when the vhost is not enabled
   local port=$1
   [ -L "$ENABLED" ] || { log "nginx no habilitado: el upstream queda como está"; return 0; }
   sudo -n sed -E -i "s#^([[:space:]]*server 127\.0\.0\.1:)[0-9]+;#\1${port};#" "$CONF"
@@ -174,6 +174,12 @@ STEP="switch a $IDLE"
 SWITCHED=1
 point_current "$ROOT/$IDLE"
 switch_nginx "$IDLE_PORT"
+if [ "$SLOT_RUNNER" = systemd ]; then
+  # Only the live slot starts at boot: without this a reboot of the host leaves no
+  # gateway listening and nginx answers 502. The old slot stays running until then.
+  sudo -n systemctl enable "codemode-gateway@$IDLE.service"
+  sudo -n systemctl disable "codemode-gateway@$LIVE.service"
+fi
 printf '   current -> %s ; upstream -> 127.0.0.1:%s\n' "$(readlink "$ROOT/current")" "$IDLE_PORT"
 
 log 7/7 verificación pública
@@ -188,7 +194,7 @@ if [ -L "$ENABLED" ]; then
     sleep 3
   done
 else
-  printf '   %s sigue en el Worker de wegraf (D1 sin cortar); verificado solo en loopback\n' "$PUBLIC_URL"
+  printf '   %s no pasa por este host (vhost de nginx no habilitado); verificado solo en loopback\n' "$PUBLIC_URL"
 fi
 
 SUCCESS=1

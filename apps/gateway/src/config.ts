@@ -14,6 +14,8 @@ export type GatewayConfig = {
   callsPerMinute: number
   /** Result bytes per day per token (SPEC §8: global budget at the gateway). */
   maxBytesPerDay: number
+  /** `WCM_ADMIN_SOCKET`: unix socket that serves only `/admin/*` for the panel (D6). Unset: loopback TCP only. */
+  adminSocket?: string
 }
 
 type Env = Record<string, string | undefined>
@@ -44,5 +46,6 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     perMinute: int(env, 'WCM_RUNS_PER_MINUTE', 60),
     callsPerMinute: int(env, 'WCM_CALLS_PER_MINUTE', 600),
     maxBytesPerDay: int(env, 'WCM_MAX_BYTES_PER_DAY', 10 * 1024 * 1024),
+    ...(env.WCM_ADMIN_SOCKET ? { adminSocket: env.WCM_ADMIN_SOCKET } : {}),
   }
 }

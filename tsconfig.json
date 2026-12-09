@@ -14,5 +14,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["packages", "apps", "tests", "scripts"]
+  "include": ["packages", "apps", "tests", "scripts"],
+  "exclude": ["apps/panel", "**/node_modules", "**/dist"]
 }

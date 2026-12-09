@@ -36,3 +36,6 @@ jobs:
 
       - name: Check (tsc, oxlint, tests)
         run: bun run verify
+
+      - name: Build panel
+        run: bun run --cwd apps/panel build

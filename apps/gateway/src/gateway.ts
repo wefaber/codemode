@@ -18,6 +18,7 @@ import {
   type RpcRequest,
   type ToolInfo,
 } from '@wefaber/codemode-mcp'
+import { createAdmin, UNIX_PEER } from './admin.ts'
 import { createCallBudget } from './calls.ts'
 import { createCatalog } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
@@ -120,6 +121,16 @@ export function createGateway(deps: GatewayDeps) {
     now,
   )
   const callBudget = createCallBudget(db, config.callsPerMinute, now)
+  const admin = createAdmin({
+    db,
+    config,
+    catalog,
+    tokens,
+    fetch: deps.fetch ?? fetch,
+    now,
+    startedAt: now(),
+    onError,
+  })
   const forward: ForwardDeps = {
     secret: config.secret,
     timeoutMs: config.productTimeoutMs,
@@ -327,7 +338,11 @@ export function createGateway(deps: GatewayDeps) {
     return reply ? Response.json(reply) : new Response(null, { status: 202 })
   }
 
-  const handler = async (request: Request): Promise<Response> => {
+  /** `peer` is the socket address (`server.requestIP`); without it `/admin` answers 404, as from outside. */
+  const handler = async (
+    request: Request,
+    peer?: string,
+  ): Promise<Response> => {
     const { pathname } = new URL(request.url)
     if (pathname === '/health' && request.method === 'GET')
       return Response.json({ ok: true })
@@ -375,10 +390,17 @@ export function createGateway(deps: GatewayDeps) {
         return new Response(null, { status: 405, headers: { allow: 'POST' } })
       return direct(request, tool)
     }
-    return new Response(null, { status: 404 })
+    return (
+      (await admin.handle(request, peer)) ?? new Response(null, { status: 404 })
+    )
   }
 
-  return { handler, catalog, tokens }
+  /** The admin unix socket serves `/admin/*` and nothing else: agents never reach the gateway through it. */
+  const adminHandler = async (request: Request): Promise<Response> =>
+    (await admin.handle(request, UNIX_PEER)) ??
+    new Response(null, { status: 404 })
+
+  return { handler, adminHandler, catalog, tokens }
 }
 
 export type Gateway = ReturnType<typeof createGateway>
