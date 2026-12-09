@@ -3,15 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { todoRegistry } from '../../../tests/fixtures/todo.ts'
+import { buildSpec, renderDts } from './index.ts'
 import {
-  buildSpec,
   generate,
   OUT_DTS,
   OUT_SPEC,
-  renderDts,
   staleGenerated,
   writeGenerated,
-} from './index.ts'
+} from './gen.ts'
 
 const dirs: string[] = []
 const tmp = () => {

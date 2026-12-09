@@ -8,4 +8,5 @@ export * from './limits.ts'
 export * from './sandbox.ts'
 export * from './registry.ts'
 export * from './spec.ts'
-export * from './gen.ts'
+// `./gen.ts` is NOT re-exported here: it top-level imports `node:fs`, which crashes Worker runtimes at init.
+// Import it via the `@wefaber/codemode/gen` subpath instead (generation is a build-time concern, not runtime).
