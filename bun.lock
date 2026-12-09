@@ -71,7 +71,7 @@
     },
     "packages/core": {
       "name": "@wefaber/codemode",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "bin": {
         "wcm": "./src/bin.ts",
       },
@@ -90,6 +90,15 @@
       "name": "@wefaber/codemode-sandbox-quickjs",
       "version": "0.4.0",
       "dependencies": {
+        "@wefaber/codemode": "workspace:*",
+        "quickjs-emscripten": "^0.32.0",
+      },
+    },
+    "packages/sandbox-quickjs-wasm": {
+      "name": "@wefaber/codemode-sandbox-quickjs-wasm",
+      "version": "0.4.0",
+      "dependencies": {
+        "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
         "@wefaber/codemode": "workspace:*",
         "quickjs-emscripten": "^0.32.0",
       },
@@ -161,6 +170,8 @@
     "@graphql-yoga/typed-event-target": ["@graphql-yoga/typed-event-target@4.0.0", "", { "dependencies": { "@repeaterjs/repeater": "^3.0.4", "tslib": "^2.8.1" } }, "sha512-kqe6SXPi91qe5Ql3tB4mnD8SGXhplv5E0SpBG7JDzxDPYfxbDSVuxz/RKn0uAVLw4URkSy2P84LiMd88YxCJBQ=="],
 
     "@jitl/quickjs-ffi-types": ["@jitl/quickjs-ffi-types@0.32.0", "", {}, "sha512-v9T+GQpmk43VDJ7d72sf0Nexhk+ArvtUihW27dy7lqAl0zBObFKtSBBIm5RBjwIhE8VwsPPm9PNuvPvNqLWUEg=="],
+
+    "@jitl/quickjs-singlefile-browser-release-sync": ["@jitl/quickjs-singlefile-browser-release-sync@0.32.0", "", { "dependencies": { "@jitl/quickjs-ffi-types": "0.32.0" } }, "sha512-Hfdl7rh8dzxNWFRiYAYNbhn0RMF1/tO6SMH2mUW0aTibqwaAtqPRbi4WkwaIDlhNz8Z4dksJi1Zjl1R54Jsc/Q=="],
 
     "@jitl/quickjs-wasmfile-debug-asyncify": ["@jitl/quickjs-wasmfile-debug-asyncify@0.32.0", "", { "dependencies": { "@jitl/quickjs-ffi-types": "0.32.0" } }, "sha512-EX8zbXwGqCgAE764M+qvkHtyXDi/FUoMBea0JnES7vCM3P7a2+EOZOjGv85wtZ2sJhI1oJ+nekmqpOODFDY+hw=="],
 
@@ -367,6 +378,8 @@
     "@wefaber/codemode-panel": ["@wefaber/codemode-panel@workspace:apps/panel"],
 
     "@wefaber/codemode-sandbox-quickjs": ["@wefaber/codemode-sandbox-quickjs@workspace:packages/sandbox-quickjs"],
+
+    "@wefaber/codemode-sandbox-quickjs-wasm": ["@wefaber/codemode-sandbox-quickjs-wasm@workspace:packages/sandbox-quickjs-wasm"],
 
     "@wefaber/tokens": ["@wefaber/tokens@0.2.1", "", { "peerDependencies": { "tailwindcss": "^4.1.0" } }, "sha512-M8bRoK333prSxKbaVp8U/VVjFSPOunMISEzg/tOZar9/lxgfWnmQgguPnBULSo7Qo07rYRfkNyWG5aE2bFNLWA=="],
 
