@@ -12,14 +12,30 @@ WorkingDirectory=/srv/codemode/%i
 # Shared secret + DB path first, then the per-slot PORT (later file wins).
 EnvironmentFile=/home/hermes/deploy/env/codemode-gateway.env
 EnvironmentFile=-/home/hermes/deploy/env/codemode-gateway-%i.env
+# Paso 7 (issue #29, ADR red-sockets): /admin only on the slot's unix socket
+# (WCM_ADMIN_SOCKET in codemode-gateway-%i.env, e.g. /run/wefaber/codemode-gateway-%i.sock).
+# UMask=0007 makes Bun create it 0770; the panel runs as the same user (hermes),
+# so no chgrp/chmod post-step is needed. ReadWritePaths opens /run/wefaber inside the
+# ProtectSystem=strict sandbox so the socket (and the stable symlink) can be written.
+UMask=0007
+# Clear a stale socket left by a crash, or Bun cannot bind the path again.
+ExecStartPre=/bin/rm -f /run/wefaber/codemode-gateway-%i.sock
 ExecStart=/opt/bun/bun /srv/codemode/%i/apps/gateway/src/index.ts
+# Leave the stable symlink codemode-gateway.sock -> this slot's socket, but only
+# when this slot is the live one (/srv/codemode/current -> %i): on a deploy the
+# idle slot starts before the switch, and pointing the panel at it early would be
+# wrong. After a reboot only the live slot is enabled, so this recreates the
+# symlink (which does not survive /run being tmpfs). deploy-gateway.sh repoints
+# it at switch time as well. Exits 0 when no admin socket is configured yet
+# (WCM_ADMIN_SOCKET unset), so deploying this unit before the env change is safe.
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 100); do [ -S /run/wefaber/codemode-gateway-%i.sock ] && break; sleep 0.1; done; [ -S /run/wefaber/codemode-gateway-%i.sock ] || exit 0; [ "$(basename -- "$(readlink /srv/codemode/current 2>/dev/null || echo none)")" = "%i" ] && /bin/ln -sfn /run/wefaber/codemode-gateway-%i.sock /run/wefaber/codemode-gateway.sock; exit 0'
 Restart=always
 RestartSec=2
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
-ReadWritePaths=/srv/codemode/data
+ReadWritePaths=/srv/codemode/data /run/wefaber
 
 [Install]
 WantedBy=multi-user.target
