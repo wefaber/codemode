@@ -15,12 +15,15 @@ export function openDb(path: string): Database {
       updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS tokens (
-      token_hash TEXT PRIMARY KEY,
-      label      TEXT NOT NULL,
-      scopes     TEXT NOT NULL,
-      expires_at INTEGER,
-      revoked    INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL
+      token_hash      TEXT PRIMARY KEY,
+      label           TEXT NOT NULL,
+      scopes          TEXT NOT NULL,
+      expires_at      INTEGER,
+      revoked         INTEGER NOT NULL DEFAULT 0,
+      created_at      INTEGER NOT NULL,
+      calls_per_minute INTEGER,
+      bytes_per_day   INTEGER,
+      ingress         TEXT
     );
     CREATE TABLE IF NOT EXISTS runs (
       run_id        TEXT PRIMARY KEY,
@@ -52,5 +55,21 @@ export function openDb(path: string): Database {
       PRIMARY KEY (token_hash, minute)
     );
   `)
+  // Additive migration for databases created before per-token limits / ingress (#30, #32): a NULL limit means
+  // "no per-token cap, use the global env limit"; a NULL ingress means "not recorded (pre-provision token)".
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>('PRAGMA table_info(tokens)')
+      .all()
+      .map((c) => c.name),
+  )
+  const added: Record<string, string> = {
+    calls_per_minute: 'INTEGER',
+    bytes_per_day: 'INTEGER',
+    ingress: 'TEXT',
+  }
+  for (const [name, type] of Object.entries(added))
+    if (!columns.has(name))
+      db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${type}`)
   return db
 }

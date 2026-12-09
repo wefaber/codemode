@@ -149,6 +149,24 @@ if [ "$SLOT_RUNNER" = systemd ]; then
   sudo -n systemctl daemon-reload
 fi
 printf '   live=%s idle=%s puerto=%s release=%s\n' "$LIVE" "$IDLE" "$IDLE_PORT" "$(basename "$RELEASE")"
+# Optional agent-token pair check (#32): only when CODEMODE_TOKEN_CHECK is set (selector: token, hash,
+# hash prefix or exact label) with CODEMODE_TOKEN_INGRESS=public|tailnet for the path the product is
+# reached on. Unset = no change to the deploy. Set, it must pass before anything is switched: a revoked,
+# expired or ingress-mismatched token would otherwise surface later as a mute UNAUTHENTICATED.
+if [ -n "${CODEMODE_TOKEN_INGRESS:-}" ] && [ -z "${CODEMODE_TOKEN_CHECK:-}" ]; then
+  die "CODEMODE_TOKEN_INGRESS sin CODEMODE_TOKEN_CHECK: falta el token a verificar"
+fi
+if [ -n "${CODEMODE_TOKEN_CHECK:-}" ]; then
+  TOKEN_DB=$(sed -nE 's/^WCM_GATEWAY_DB=(.+)/\1/p' "$ENVDIR/codemode-gateway.env" | head -1)
+  [ -n "$TOKEN_DB" ] || TOKEN_DB="$ROOT/data/gateway.sqlite"
+  [ -f "$TOKEN_DB" ] || die "CODEMODE_TOKEN_CHECK: no existe la base del gateway $TOKEN_DB"
+  CHECK_ARGS=(token check "$CODEMODE_TOKEN_CHECK")
+  if [ -n "${CODEMODE_TOKEN_INGRESS:-}" ]; then
+    CHECK_ARGS+=(--ingress "$CODEMODE_TOKEN_INGRESS")
+  fi
+  WCM_GATEWAY_DB="$TOKEN_DB" "$BUN" "$REPO/apps/gateway/src/cli.ts" "${CHECK_ARGS[@]}" \
+    || die "el token de agente ${CODEMODE_TOKEN_CHECK} no pasa el check del gateway (revocado, vencido o ingress distinto)"
+fi
 
 log 2/7 preparar el release
 mkdir -p "$RELEASE"

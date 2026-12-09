@@ -50,6 +50,17 @@ describe('call budget (SQLite, fixed one-minute window)', () => {
     expect(createCallBudget(db, 2, () => T0).take('a')).toBe(false)
   })
 
+  test('a per-call limit overrides the budget default for that token (#30)', () => {
+    const budget = createCallBudget(openDb(':memory:'), 600, () => T0)
+    expect([1, 2, 3].map(() => budget.take('a', 2))).toEqual([
+      true,
+      true,
+      false,
+    ])
+    // The global default still applies where no per-token cap is passed.
+    expect(budget.take('b')).toBe(true)
+  })
+
   test('old windows are pruned', () => {
     let t = T0
     const db = openDb(':memory:')
@@ -92,8 +103,10 @@ describe('gateway: product calls per minute', () => {
       buildSpec(todoRegistry as Registry<never>),
       'http://todo.test',
     )
-    const a = gw.tokens.create({ label: 'a', scopes: ['todo:write'] }).token
-    const b = gw.tokens.create({ label: 'b', scopes: ['todo:write'] }).token
+    const aMade = gw.tokens.create({ label: 'a', scopes: ['todo:write'] })
+    const bMade = gw.tokens.create({ label: 'b', scopes: ['todo:write'] })
+    const a = aMade.token
+    const b = bMade.token
     const run = async (token: string, code: string) => {
       const res = await gw.handler(
         new Request('https://gw.test/codemode/execute', {
@@ -115,6 +128,9 @@ describe('gateway: product calls per minute', () => {
       run,
       a,
       b,
+      aHash: aMade.hash,
+      bHash: bMade.hash,
+      gw,
       db,
       advance: (ms: number) => void (t += ms),
       reached: () => reached,
@@ -178,5 +194,34 @@ describe('gateway: product calls per minute', () => {
     await w.run(w.a, callTimes(5))
     const other = await w.run(w.b, callTimes(2))
     expect(other.result).toEqual(['ok', 'ok'])
+  })
+
+  test('a token with its own low cap is RATE_LIMITED without affecting other tokens (#30)', async () => {
+    // Global cap is generous (600); token `a` carries its own cap of 2 calls/minute.
+    const w = setup(600)
+    w.gw.tokens.setLimits(w.aHash.slice(0, 12), { callsPerMinute: 2 })
+    const body = await w.run(w.a, callTimes(4))
+    const out = body.result as string[]
+    expect(out.slice(0, 2)).toEqual(['ok', 'ok'])
+    for (const message of out.slice(2)) {
+      expect(message).toContain('RATE_LIMITED')
+      expect(message).toContain('2 product calls per minute')
+    }
+    expect(w.reached()).toBe(2)
+    // Token `b`, without its own cap, still has the whole global budget.
+    const other = await w.run(w.b, callTimes(3))
+    expect(other.result).toEqual(['ok', 'ok', 'ok'])
+  })
+
+  test('a token with its own low bytes/day cap is RATE_LIMITED without affecting other tokens (#30)', async () => {
+    const w = setup(600)
+    w.gw.tokens.setLimits(w.aHash.slice(0, 12), { bytesPerDay: 10 })
+    const first = await w.run(w.a, `return 'x'.repeat(50)`)
+    expect(first.ok).toBe(true)
+    const second = await w.run(w.a, `return 1`)
+    expect(second.ok).toBe(false)
+    expect(second.error?.code).toBe('RATE_LIMITED')
+    const other = await w.run(w.b, `return 1`)
+    expect(other.ok).toBe(true)
   })
 })

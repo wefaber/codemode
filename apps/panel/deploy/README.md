@@ -48,6 +48,38 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gat
    Imprime el token una sola vez; se guarda sólo su sha256 en la tabla `tokens` con scope `admin`. Pegarlo
    directo en el env del paso 6 sin pasarlo por el chat ni por logs. Rotar: crear otro, cambiar el env, reiniciar el
    panel y `token revoke <prefijo>` del viejo.
+
+   **Token de agente de un producto (otra cosa: el par producto+gateway).** El token de arriba es admin del panel.
+   El token que usa un agente vía gateway vive en dos lugares: la tabla propia del producto (fuera de este repo;
+   el producto lo emite y guarda ahí su campo `ingress`) y la tabla `tokens` del gateway, indexada por el sha256
+   del mismo token. El gateway reenvía sólo `x-wcm-token-hash`; el producto busca ese hash y exige que el
+   `ingress` del token coincida con el camino por el que llega el pedido. Por eso un token creado con
+   `ingress=tailnet` pero alcanzado por la URL pública del catálogo responde 401 mudo, igual que un secreto
+   guardado que en realidad era un token ya revocado.
+
+   La regla: el `ingress` del token del producto tiene que ser el camino por el que el gateway llega a ese
+   producto, que es la URL publicada en el catálogo. URL pública `https://…` → `public`. Host sólo-tailnet
+   (`*.ts.net` o CGNAT `100.64.0.0/10`) → `tailnet`. Primero se crea el token en el producto con ese `ingress`;
+   después se provisiona el mismo secreto acá (nunca se imprime):
+
+   ```bash
+   cd /srv/codemode/current/apps/gateway
+   printf '%s' "$TOKEN_DEL_PRODUCTO" | WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite /opt/bun/bun src/cli.ts \
+     token provision --label "<agente>" --scopes <producto>:write --product <producto> \
+     --env-out ~/deploy/env/<agente>.env
+   ```
+
+   `--product` deriva el ingress de la URL del catálogo (si lo pasás a mano y no coincide, advierte). El env queda
+   600 y con `WCM_AGENT_TOKEN=…` (otro nombre con `--env-var`). Verificar el par de este lado, con el motivo
+   nombrado en vez de un 401 después:
+
+   ```bash
+   WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite /opt/bun/bun src/cli.ts token check "<label o prefijo>" --ingress public
+   ```
+
+   La mitad del producto (crear el token y su `ingress` en su base) no la toca nada de este repo: hay que hacerla
+   en el repo del producto y dejar acá sólo el resultado. Límites propios por token (calls/min, bytes/día): se
+   cargan en el panel (sección Tokens → Límites) o con `token limits`; vacío = límite global del gateway.
 6. **Env del panel**: `~/deploy/env/codemode-panel.env` (600, fuera del repo):
    ```bash
    WCM_ADMIN_TOKEN=wcm_admin_…                       # paso 5
