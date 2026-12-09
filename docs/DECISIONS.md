@@ -249,6 +249,12 @@ Hoy el gateway guarda catálogo, tokens y auditoría únicamente en `gateway.sql
 - **Red de seguridad — backup del SQLite fuera del VPS.** Copia periódica consistente (`VACUUM INTO` o `sqlite3 .backup`, nunca `cp` del archivo en caliente) hacia almacenamiento off-VPS, con retención. Cubre el caso «el export quedó atrás de la última publicación».
 - **Lo que el export no cubre, y se acepta:** la auditoría (`runs`, `call_usage`, `usage`) se pierde en una contingencia. Es reconstruible a futuro y no bloquea que los agentes trabajen; queda explícito para que nadie lo descubra durante un incidente.
 
+### Ingress: el token espejado tiene que declarar por dónde llega (issue #32)
+
+Un token de agente vive en dos lugares: la tabla del producto y la tabla `tokens` del gateway. El gateway firma la identidad y el producto, además de buscar el hash, exige que el `ingress` del token coincida con el camino por el que llegó la llamada. Se fija la regla: **el ingress es el camino por el que el gateway llega al producto, es decir, la URL del catálogo** — URL pública `https://…` → `ingress=public`; host tailnet-only (`*.ts.net`, CGNAT) → `ingress=tailnet`. Un token creado con el ingress equivocado o un secreto que ya no corresponde a ningún token activo produce un 401 mudo del lado del producto, indistinguible de una clave mal copiada.
+
+El alta es un solo comando del lado del gateway (`token provision`: upsert por hash con ingress/límites/scopes, secreto al archivo de entorno mode 600) y el par se verifica con `token check` / `GET /admin/tokens/check` (registrado vs esperado, con el motivo nombrado) antes de diagnosticar credenciales. La creación del token en la tabla del producto y su campo `ingress` quedan en el repo de cada producto: este estándar solo espeja por hash y verifica su mitad.
+
 ### Checklist de aceptación del #18 — qué cubre esta ADR y qué no
 
 | Ítem del issue | Estado con esta ADR |
