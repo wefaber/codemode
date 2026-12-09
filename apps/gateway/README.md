@@ -77,6 +77,36 @@ The gateway half of the fix is `token provision`: create the token **in the prod
 
 `token check <selector> [--ingress public|tailnet]` (and `GET /admin/tokens/check?prefix=…&ingress=…`) verifies this side of the pair on demand: it resolves the token by plain token, hash, hash prefix or exact label and reports revoked/expired state plus the recorded ingress against the expected one, exiting non-zero with the reason named instead of letting it fail later as `UNAUTHENTICATED` in a run. `deploy-gateway.sh` runs it in preflight when `CODEMODE_TOKEN_CHECK` (and optionally `CODEMODE_TOKEN_INGRESS`) is set; unset, deploys behave exactly as before.
 
+### Export, restore and scheduled backup (#18 follow-up, D7)
+
+The gateway's only state is `gateway.sqlite` on this host: catalog, tokens and audit `runs`. During the 2026-12-02 outage a replacement gateway came up against an empty database — `products: 0`, and every existing token stopped working, because the products and tokens lived nowhere else. The portable mechanism below exists so a fresh host can be rebuilt from a manifest instead of from memory.
+
+**Why restoring a hash restores the token.** Lookup is `sha256Hex(candidate) === token_hash` (`tokens.ts`, `authenticate`): unsalted sha256 of the presented plain token, compared to the stored hash — no salt, no pepper, no secret involved. So whoever presents the original plain token again still authenticates after a restore, and the manifest never needs (and never contains) a plain token. A hash by itself still cannot log in — the gateway hashes what is presented — but treat manifest files as sensitive anyway: they carry every token's hash, label, scopes and caps.
+
+```bash
+bun src/cli.ts catalog export [--out <manifest.json>]     # stdout, or a mode-600 file
+bun src/cli.ts catalog restore --from-manifest <manifest.json> [--accept-major]
+bun src/cli.ts token restore --from-manifest <manifest.json>    # tokens only, products untouched
+bun src/cli.ts db backup --out <copy.sqlite>               # consistent VACUUM INTO copy (never cp a live WAL db)
+```
+
+- **Manifest shape** (`version: 1`): `products[]` is `{spec, url}` per product — exactly what `catalog publish` consumes, replayed through the same publish on restore (specs re-validated; a conflicting major still needs `--accept-major`). `tokens[]` is `{label, hash, scopes, expiresAt, revoked, ingress, callsPerMinute, bytesPerDay}` per token, admin tokens included, restored through the token store's hash-based upsert. **Idempotent**: re-running a restore updates the same rows in place.
+- **What it deliberately does not cover**: audit `runs` and the budget counters (`usage`, `call_usage`) are lost in a contingency restore — accepted by D7. `db backup` (below) is the full-fidelity copy that keeps them. Plain tokens are never in the manifest (they are never stored anywhere by the gateway); `WCM_GATEWAY_SECRET` lives in the env file, not the manifest.
+- **Contingency restore on a fresh host**: point `WCM_GATEWAY_DB` at the new empty sqlite file, run `catalog restore --from-manifest <manifest.json>`, start the gateway, and sanity-check with `catalog list` + `token check`. Agents keep working with the tokens they already hold.
+
+**Scheduled backup.** [`deploy/codemode-gateway-backup.timer`](deploy/codemode-gateway-backup.timer) runs [`deploy/backup-gateway.sh`](deploy/backup-gateway.sh) daily (persistent: a missed run fires at boot), writing a timestamped manifest **and** a `VACUUM INTO` copy into a staging directory. Install on the VPS:
+
+```bash
+sudo install -m644 apps/gateway/deploy/codemode-gateway-backup.service apps/gateway/deploy/codemode-gateway-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now codemode-gateway-backup.timer
+# optional, no secrets in it: ~/deploy/env/codemode-gateway-backup.env
+#   WCM_BACKUP_DIR=/srv/codemode/data/backups   (default; must stay under a ReadWritePaths entry of the unit)
+#   WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite
+#   WCM_BACKUP_KEEP_DAYS=14                     (0 keeps everything)
+```
+
+**Off-VPS copy is an operator step, on purpose.** The timer lands files only in a local staging directory; no host, credential or key is configured in the units or the script. Copy that directory off the box on a schedule the operator owns (for example an rsync/SSH or restic job run _from the receiving host_, reading this staging dir over SSH/tailnet), and rehearse `catalog restore` from a copied manifest before trusting it. A backup that has never been restored is a hope, not a backup.
+
 ### `/admin` (D6)
 
 Answers only to a process on the same host: loopback TCP with none of `x-forwarded-for`, `x-real-ip`, `forwarded`,

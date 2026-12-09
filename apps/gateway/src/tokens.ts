@@ -53,6 +53,16 @@ export type TokenLimits = {
   ingress?: Ingress | null
 }
 
+/**
+ * A token as carried by the portable export manifest (#18 follow-up): everything needed to rebuild the row
+ * from its stored hash alone. There is deliberately no plain token — authentication hashes the presented
+ * candidate and compares to this stored hash (`authenticate` below), so restoring the hash restores the token.
+ */
+export type RestorableToken = TokenLimits & {
+  hash: string
+  revoked?: boolean
+}
+
 type Row = {
   token_hash: string
   label: string
@@ -135,6 +145,17 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
   const setLimitsStmt = db.prepare(
     `UPDATE tokens SET calls_per_minute = ?, bytes_per_day = ?, ingress = ?
      WHERE token_hash = ?`,
+  )
+  // Restore is an upsert by hash (#18 follow-up): replaying a manifest twice updates the same row instead of
+  // failing on the primary key. `created_at` is set only on the first insert, so a re-run changes nothing else.
+  const restoreStmt = db.prepare(
+    `INSERT INTO tokens (token_hash, label, scopes, expires_at, revoked, created_at,
+       calls_per_minute, bytes_per_day, ingress)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(token_hash) DO UPDATE SET
+       label = excluded.label, scopes = excluded.scopes, expires_at = excluded.expires_at,
+       revoked = excluded.revoked, calls_per_minute = excluded.calls_per_minute,
+       bytes_per_day = excluded.bytes_per_day, ingress = excluded.ingress`,
   )
 
   const info = (row: Row): TokenInfo => ({
@@ -254,6 +275,35 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
         opts.ingress ?? null,
       )
       return hash
+    },
+    /**
+     * Rebuilds a token row from its stored sha256 hash alone (manifest restore, #18 follow-up). Works because
+     * lookup is `sha256Hex(candidate) === token_hash` with no salt or pepper: whoever presents the original
+     * plain token hashes to exactly this value again. Idempotent: the upsert keys on the hash, so replaying
+     * the same manifest entry updates label/scopes/expiry/limits/ingress/revoked in place. An admin token
+     * (the single scope `admin`) restores as an admin token; any other `admin` scope is refused by `checkScopes`.
+     */
+    restore(opts: RestorableToken): string {
+      if (!/^[0-9a-f]{64}$/.test(opts.hash))
+        throw new Error(
+          'A restored token hash must be the stored sha256 hex (64 lowercase hex characters)',
+        )
+      const isAdmin = opts.scopes.length === 1 && opts.scopes[0] === ADMIN_SCOPE
+      if (!isAdmin) checkScopes(opts.scopes)
+      if (opts.label.trim() === '') throw new Error('A token needs a label')
+      checked(opts)
+      restoreStmt.run(
+        opts.hash,
+        opts.label,
+        opts.scopes.join(','),
+        opts.expiresAt ?? null,
+        opts.revoked ? 1 : 0,
+        now(),
+        opts.callsPerMinute ?? null,
+        opts.bytesPerDay ?? null,
+        opts.ingress ?? null,
+      )
+      return opts.hash
     },
     /** The caller behind `Authorization: Bearer <token>` (or the bare token), or `null` when it is missing, unknown, revoked or expired. */
     authenticate(request: Request): GatewayPrincipal | null {

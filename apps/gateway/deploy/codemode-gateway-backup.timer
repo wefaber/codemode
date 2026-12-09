@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily WeFaber Code Mode gateway backup (#18)
+Documentation=https://github.com/wefaber/codemode/tree/main/apps/gateway
+
+[Timer]
+# Daily, with up to an hour of jitter. Persistent=true runs a missed backup at boot (e.g. the host
+# was off at the scheduled time), so an outage window cannot silently skip a whole day.
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=codemode-gateway-backup.service
+
+[Install]
+WantedBy=timers.target
