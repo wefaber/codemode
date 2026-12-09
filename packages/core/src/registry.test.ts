@@ -126,6 +126,34 @@ describe('createRegistry', () => {
   })
 })
 
+describe('host', () => {
+  const ops = [
+    defineOp({ ...base, id: 'todo.items.list', scope: 'todo:read' }),
+    defineOp({ ...base, id: 'todo.items.delete', scope: 'todo:write' }),
+  ]
+  const registry = createRegistry({
+    product: 'todo',
+    version: '1.0.0',
+    ops,
+  })
+
+  test('an op outside the token scopes is a function that rejects with FORBIDDEN (R5)', async () => {
+    const called: string[] = []
+    const api = registry.host(['todo:read'], null, {
+      onCall: (id) => called.push(id),
+    })
+    const items = (api.todo as Record<string, Record<string, unknown>>)
+      .items as Record<string, (...args: unknown[]) => Promise<unknown>>
+    expect(typeof items.delete).toBe('function')
+    expect(await items.delete!().catch((e: OpError) => e.code)).toBe(
+      'FORBIDDEN',
+    )
+    expect(called).toEqual([])
+    expect(await items.list!()).toBeNull()
+    expect(called).toEqual(['todo.items.list'])
+  })
+})
+
 describe('allows', () => {
   test('a higher level covers a lower one, never another product', () => {
     expect(allows(['todo:admin'], 'todo:read')).toBe(true)
