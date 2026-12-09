@@ -15,22 +15,34 @@
  *   bun src/cli.ts token list
  *   bun src/cli.ts token revoke <hash-prefix>
  *   bun src/cli.ts token admin-create --label <name> [--days 365]   (for the panel process, D6)
+ *   bun src/cli.ts catalog export [--out <manifest.json>]   (portable manifest: catalog + token hashes, #18)
+ *   bun src/cli.ts catalog restore --from-manifest <manifest.json> [--accept-major]
+ *   bun src/cli.ts token restore --from-manifest <manifest.json>
+ *   bun src/cli.ts db backup --out <copy.sqlite>   (consistent VACUUM INTO copy, never a hot file copy)
  *
  * `provision` is the gateway half of an agent-token pair (#32): create the token in the PRODUCT first (its
  * `api_tokens` row, with the ingress the product will require), then provision the same plain token here.
  * It imports-or-refreshes the gateway row, records the expected ingress, and optionally writes the secret
  * to an env file (mode 600). It never prints the token.
  */
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname } from 'node:path'
+import type { Database } from 'bun:sqlite'
 import { defaultDbPath } from './config.ts'
-import { createCatalog } from './catalog.ts'
+import { createCatalog, type Catalog, type ProductEntry } from './catalog.ts'
 import { openDb } from './db.ts'
 import {
   createTokenStore,
   INGRESSES,
   parseIngress,
   type Ingress,
+  type TokenStore,
 } from './tokens.ts'
 
 function parse(argv: string[]) {
@@ -104,6 +116,183 @@ function ingressForUrl(url: string): Ingress {
   return cgnat ? 'tailnet' : 'public'
 }
 
+/** One product in the export manifest: exactly what `catalog publish <spec> --url <url>` consumes. */
+export type ExportedProduct = { spec: ProductEntry['spec']; url: string }
+
+/**
+ * One token in the export manifest (#18 follow-up). `hash` is the stored sha256 — the only credential
+ * material in the manifest, and not a usable token by itself: `authenticate` hashes whatever is presented
+ * and compares, so a hash alone cannot log in, but the plain token that produced it still can. Treat the
+ * manifest file as sensitive anyway. Deliberately absent: the plain token (never stored) and `createdAt`.
+ */
+export type ExportedToken = {
+  label: string
+  hash: string
+  scopes: string[]
+  expiresAt: number | null
+  revoked: boolean
+  ingress: Ingress | null
+  callsPerMinute: number | null
+  bytesPerDay: number | null
+}
+
+/**
+ * The portable gateway state (#18 follow-up, ADR D7): catalog + tokens only. Audit (`runs`) and budget
+ * counters (`usage`, `call_usage`) are NOT in the manifest and are lost in a contingency restore — accepted
+ * by D7; a full-fidelity copy is `db backup` (VACUUM INTO) instead.
+ */
+export type GatewayManifest = {
+  version: 1
+  exportedAt: number
+  products: ExportedProduct[]
+  tokens: ExportedToken[]
+}
+
+export function buildManifest(
+  catalog: Catalog,
+  tokens: TokenStore,
+  now: () => number = Date.now,
+): GatewayManifest {
+  return {
+    version: 1,
+    exportedAt: now(),
+    products: catalog.list().map((p) => ({ spec: p.spec, url: p.url })),
+    tokens: tokens.list().map((t) => ({
+      label: t.label,
+      hash: t.hash,
+      scopes: [...t.scopes],
+      expiresAt: t.expiresAt,
+      revoked: t.revoked,
+      ingress: t.ingress,
+      callsPerMinute: t.callsPerMinute,
+      bytesPerDay: t.bytesPerDay,
+    })),
+  }
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+const numOrNull = (v: unknown, what: string): number | null => {
+  if (v === null) return null
+  if (typeof v !== 'number' || !Number.isFinite(v))
+    throw new Error(`manifest: ${what} must be a number or null`)
+  return v
+}
+
+/** Validates the envelope and every token row; product specs are re-validated by `catalog.publish` on restore. */
+export function parseManifest(raw: unknown): GatewayManifest {
+  if (!isRecord(raw)) throw new Error('manifest must be a JSON object')
+  if (raw.version !== 1)
+    throw new Error(
+      `manifest version must be 1, got ${JSON.stringify(raw.version)}`,
+    )
+  if (typeof raw.exportedAt !== 'number' || !Number.isFinite(raw.exportedAt))
+    throw new Error('manifest exportedAt must be a number')
+  if (!Array.isArray(raw.products) || !Array.isArray(raw.tokens))
+    throw new Error('manifest needs products[] and tokens[] arrays')
+  const products: ExportedProduct[] = raw.products.map((p, i) => {
+    if (
+      !isRecord(p) ||
+      !('spec' in p) ||
+      typeof p.url !== 'string' ||
+      p.url === ''
+    )
+      throw new Error(`manifest products[${i}] must be {spec, url}`)
+    return { spec: p.spec as ProductEntry['spec'], url: p.url }
+  })
+  const tokens: ExportedToken[] = raw.tokens.map((t, i) => {
+    if (!isRecord(t)) throw new Error(`manifest tokens[${i}] must be an object`)
+    if (typeof t.hash !== 'string' || !/^[0-9a-f]{64}$/.test(t.hash))
+      throw new Error(
+        `manifest tokens[${i}].hash must be a stored sha256 (64 lowercase hex)`,
+      )
+    if (typeof t.label !== 'string' || t.label === '')
+      throw new Error(`manifest tokens[${i}].label must be a non-empty string`)
+    if (
+      !Array.isArray(t.scopes) ||
+      t.scopes.length === 0 ||
+      t.scopes.some((s) => typeof s !== 'string')
+    )
+      throw new Error(
+        `manifest tokens[${i}].scopes must be a non-empty string[]`,
+      )
+    if (typeof t.revoked !== 'boolean')
+      throw new Error(`manifest tokens[${i}].revoked must be a boolean`)
+    if (t.ingress !== null && t.ingress !== 'public' && t.ingress !== 'tailnet')
+      throw new Error(
+        `manifest tokens[${i}].ingress must be public, tailnet or null`,
+      )
+    return {
+      label: t.label,
+      hash: t.hash,
+      scopes: t.scopes as string[],
+      expiresAt: numOrNull(t.expiresAt, `tokens[${i}].expiresAt`),
+      revoked: t.revoked,
+      ingress: t.ingress as Ingress | null,
+      callsPerMinute: numOrNull(
+        t.callsPerMinute,
+        `tokens[${i}].callsPerMinute`,
+      ),
+      bytesPerDay: numOrNull(t.bytesPerDay, `tokens[${i}].bytesPerDay`),
+    }
+  })
+  return { version: 1, exportedAt: raw.exportedAt, products, tokens }
+}
+
+export function readManifest(path: string): GatewayManifest {
+  return parseManifest(JSON.parse(readFileSync(path, 'utf8')) as unknown)
+}
+
+/**
+ * Replays a manifest: products through the same `catalog.publish` a live publish uses (so specs are
+ * re-validated and a conflicting major still needs `--accept-major`), tokens through the hash-based
+ * upsert in the token store. Idempotent: publishing the same spec and restoring the same hashes again
+ * leaves the same catalog and token rows.
+ */
+export function applyManifest(
+  manifest: GatewayManifest,
+  catalog: Catalog,
+  tokens: TokenStore,
+  opts: {
+    acceptMajor?: boolean
+    products?: boolean
+    tokensOnly?: boolean
+  } = {},
+): { products: number; tokens: number } {
+  let products = 0
+  if (opts.products !== false && !opts.tokensOnly) {
+    for (const p of manifest.products) {
+      catalog.publish(p.spec, p.url, { acceptMajor: opts.acceptMajor })
+      products++
+    }
+  }
+  let restoredTokens = 0
+  for (const t of manifest.tokens) {
+    tokens.restore(t)
+    restoredTokens++
+  }
+  return { products, tokens: restoredTokens }
+}
+
+/** A consistent SQLite copy via `VACUUM INTO` — safe against a live WAL database, unlike copying the file. */
+export function vacuumBackup(db: Database, outPath: string): string {
+  if (existsSync(outPath))
+    throw new Error(
+      `backup output ${outPath} already exists; refusing to overwrite`,
+    )
+  mkdirSync(dirname(outPath), { recursive: true })
+  db.exec(`VACUUM INTO '${outPath.replaceAll("'", "''")}'`)
+  chmodSync(outPath, 0o600)
+  return outPath
+}
+
+function writeSecretFile(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, content, { mode: 0o600 })
+  chmodSync(path, 0o600)
+}
+
 function writeEnvFile(path: string, varName: string, token: string): void {
   if (!/^[A-Z_][A-Z0-9_]*$/.test(varName))
     throw new Error(
@@ -131,6 +320,31 @@ async function main(argv: string[]): Promise<void> {
     )
     console.log(
       `published ${entry.product}@${entry.version} (major ${entry.major}, ${entry.spec.ops.length} ops) -> ${entry.url}`,
+    )
+  } else if (group === 'db' && action === 'backup') {
+    const out = need(opts, 'out')
+    vacuumBackup(db, out)
+    console.log(`backup written: ${out} (VACUUM INTO, mode 600)`)
+  } else if (group === 'catalog' && action === 'export') {
+    const text = `${JSON.stringify(buildManifest(catalog, tokens), null, 2)}\n`
+    const out = opts.get('out')
+    if (out) {
+      writeSecretFile(out, text)
+      console.log(
+        `manifest written: ${out} (mode 600; token hashes only, no plain tokens)`,
+      )
+    } else {
+      process.stdout.write(text)
+    }
+  } else if (group === 'catalog' && action === 'restore') {
+    const file = opts.get('from-manifest') ?? pos[0]
+    if (!file)
+      throw new Error('catalog restore needs --from-manifest <manifest.json>')
+    const counts = applyManifest(readManifest(file), catalog, tokens, {
+      acceptMajor: opts.has('accept-major'),
+    })
+    console.log(
+      `restored ${counts.products} product(s), ${counts.tokens} token(s) from ${file}`,
     )
   } else if (group === 'catalog' && action === 'list') {
     for (const p of catalog.list())
@@ -286,6 +500,16 @@ async function main(argv: string[]): Promise<void> {
     console.log(
       `limits ${updated.hash.slice(0, 12)} (${updated.label}): callsPerMinute=${updated.callsPerMinute ?? '(global)'} bytesPerDay=${updated.bytesPerDay ?? '(global)'} ingress=${updated.ingress ?? '(none)'}`,
     )
+  } else if (group === 'token' && action === 'restore') {
+    const file = opts.get('from-manifest') ?? pos[0]
+    if (!file)
+      throw new Error('token restore needs --from-manifest <manifest.json>')
+    const counts = applyManifest(readManifest(file), catalog, tokens, {
+      tokensOnly: true,
+    })
+    console.log(
+      `restored ${counts.tokens} token(s) from ${file} (products untouched)`,
+    )
   } else if (group === 'token' && action === 'list') {
     for (const t of tokens.list())
       console.log(
@@ -302,12 +526,15 @@ async function main(argv: string[]): Promise<void> {
     console.log(`revoked ${t.hash.slice(0, 12)} (${t.label})`)
   } else {
     throw new Error(
-      'usage: catalog publish|list, token create|admin-create|import|provision|check|limits|list|revoke (see the header of src/cli.ts)',
+      'usage: catalog publish|list|export|restore, token create|admin-create|import|provision|check|limits|list|revoke|restore, db backup (see the header of src/cli.ts)',
     )
   }
 }
 
-main(process.argv.slice(2)).catch((err) => {
-  console.error(`gateway: ${(err as Error).message}`)
-  process.exit(1)
-})
+// Guarded so tests can import the manifest helpers without running the CLI.
+if (import.meta.main) {
+  main(process.argv.slice(2)).catch((err) => {
+    console.error(`gateway: ${(err as Error).message}`)
+    process.exit(1)
+  })
+}
