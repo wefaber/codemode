@@ -41,10 +41,12 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gat
    - Socket de cada slot: `0660`, grupo `www-data`. Lo ajusta el `ExecStartPost` de la unit (y el script lo verifica).
    - `hermes` en el grupo `www-data`: `sudo usermod -aG www-data hermes` (y reloguear el runner).
 5. **Token admin del gateway** (en el host que tiene la base):
+
    ```bash
    cd /srv/codemode/current/apps/gateway
    WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite /opt/bun/bun src/cli.ts token admin-create --label "panel gateway.wefaber.net" --days 365
    ```
+
    Imprime el token una sola vez; se guarda sólo su sha256 en la tabla `tokens` con scope `admin`. Pegarlo
    directo en el env del paso 6 sin pasarlo por el chat ni por logs. Rotar: crear otro, cambiar el env, reiniciar el
    panel y `token revoke <prefijo>` del viejo.
@@ -80,6 +82,7 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gat
    La mitad del producto (crear el token y su `ingress` en su base) no la toca nada de este repo: hay que hacerla
    en el repo del producto y dejar acá sólo el resultado. Límites propios por token (calls/min, bytes/día): se
    cargan en el panel (sección Tokens → Límites) o con `token limits`; vacío = límite global del gateway.
+
 6. **Env del panel**: `~/deploy/env/codemode-panel.env` (600, fuera del repo):
    ```bash
    WCM_ADMIN_TOKEN=wcm_admin_…                       # paso 5
