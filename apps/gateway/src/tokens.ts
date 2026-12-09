@@ -1,8 +1,36 @@
 import type { Database } from 'bun:sqlite'
 import type { Principal } from '@wefaber/codemode-mcp'
 
+/** How the product is reached for this token's pair (#32): the product-side token requires this ingress to match
+ * the path the gateway's request arrives on. Recorded at import/provision time; the gateway never enforces it. */
+export type Ingress = 'public' | 'tailnet'
+
+export const INGRESSES: readonly Ingress[] = ['public', 'tailnet']
+
+/** Per-token caps (#30). A `null` cap means "no per-token limit": the global env limit applies. */
+export const MAX_CALLS_PER_MINUTE = 1_000_000
+export const MAX_BYTES_PER_DAY = 1_099_511_627_776 // 1 TiB
+
+export function checkLimit(name: string, value: number, max: number): void {
+  if (!Number.isInteger(value) || value < 1 || value > max)
+    throw new Error(`${name} must be an integer between 1 and ${max}`)
+}
+
+export function parseIngress(value: string): Ingress {
+  if (!(INGRESSES as readonly string[]).includes(value))
+    throw new Error(`Invalid ingress "${value}": expected public or tailnet`)
+  return value as Ingress
+}
+
 /** Gateway handlers carry no tenancy: the products resolve it from the forwarded identity. */
-export type GatewayPrincipal = Principal<null>
+export type GatewayPrincipal = Principal<null> & {
+  /** Per-token calls/minute cap, resolved by the gateway against the global default when `null` (#30). */
+  callsPerMinute: number | null
+  /** Per-token result bytes/day cap, resolved likewise when `null` (#30). */
+  bytesPerDay: number | null
+  /** Recorded expected product ingress for this token's pair, or `null` when never provisioned with one (#32). */
+  ingress: Ingress | null
+}
 
 export type TokenInfo = {
   hash: string
@@ -11,6 +39,18 @@ export type TokenInfo = {
   expiresAt: number | null
   revoked: boolean
   createdAt: number
+  callsPerMinute: number | null
+  bytesPerDay: number | null
+  ingress: Ingress | null
+}
+
+export type TokenLimits = {
+  label: string
+  scopes: readonly string[]
+  expiresAt?: number | null
+  callsPerMinute?: number | null
+  bytesPerDay?: number | null
+  ingress?: Ingress | null
 }
 
 type Row = {
@@ -20,6 +60,9 @@ type Row = {
   expires_at: number | null
   revoked: number
   created_at: number
+  calls_per_minute: number | null
+  bytes_per_day: number | null
+  ingress: string | null
 }
 
 const SCOPE = /^[a-z]+:(read|write|admin)$/
@@ -65,7 +108,20 @@ function checkScopes(scopes: readonly string[]): void {
  */
 export function createTokenStore(db: Database, now: () => number = Date.now) {
   const insert = db.prepare(
-    'INSERT INTO tokens (token_hash, label, scopes, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+    `INSERT INTO tokens (token_hash, label, scopes, expires_at, revoked, created_at,
+       calls_per_minute, bytes_per_day, ingress)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+  // Provisioning is an upsert (#32): re-running it for the same plain token refreshes label/scopes/expiry and
+  // limits/ingress and un-revokes the gateway row, instead of failing on the primary key.
+  const upsert = db.prepare(
+    `INSERT INTO tokens (token_hash, label, scopes, expires_at, revoked, created_at,
+       calls_per_minute, bytes_per_day, ingress)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+     ON CONFLICT(token_hash) DO UPDATE SET
+       label = excluded.label, scopes = excluded.scopes, expires_at = excluded.expires_at,
+       revoked = 0, calls_per_minute = excluded.calls_per_minute,
+       bytes_per_day = excluded.bytes_per_day, ingress = excluded.ingress`,
   )
   const find = db.prepare<Row, [string]>(
     'SELECT * FROM tokens WHERE token_hash = ?',
@@ -73,8 +129,12 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
   const list = db.prepare<Row, []>(
     'SELECT * FROM tokens ORDER BY created_at DESC',
   )
-  const revoke = db.prepare(
+  const revokeStmt = db.prepare(
     'UPDATE tokens SET revoked = 1 WHERE token_hash = ?',
+  )
+  const setLimitsStmt = db.prepare(
+    `UPDATE tokens SET calls_per_minute = ?, bytes_per_day = ?, ingress = ?
+     WHERE token_hash = ?`,
   )
 
   const info = (row: Row): TokenInfo => ({
@@ -84,7 +144,18 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     expiresAt: row.expires_at,
     revoked: row.revoked === 1,
     createdAt: row.created_at,
+    callsPerMinute: row.calls_per_minute,
+    bytesPerDay: row.bytes_per_day,
+    ingress: row.ingress === null ? null : parseIngress(row.ingress),
   })
+
+  const checked = (opts: TokenLimits) => {
+    if (opts.callsPerMinute != null)
+      checkLimit('callsPerMinute', opts.callsPerMinute, MAX_CALLS_PER_MINUTE)
+    if (opts.bytesPerDay != null)
+      checkLimit('bytesPerDay', opts.bytesPerDay, MAX_BYTES_PER_DAY)
+    if (opts.ingress != null) parseIngress(opts.ingress)
+  }
 
   const add = (
     token: string,
@@ -92,23 +163,47 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     scopes: readonly string[],
     expiresAt: number | null,
     admin = false,
+    limits?: Pick<TokenLimits, 'callsPerMinute' | 'bytesPerDay' | 'ingress'>,
   ) => {
     if (!admin) checkScopes(scopes)
     if (label.trim() === '') throw new Error('A token needs a label')
+    if (limits) checked({ label, scopes, ...limits })
     const hash = sha256Hex(token)
-    insert.run(hash, label, scopes.join(','), expiresAt, now())
+    insert.run(
+      hash,
+      label,
+      scopes.join(','),
+      expiresAt,
+      now(),
+      limits?.callsPerMinute ?? null,
+      limits?.bytesPerDay ?? null,
+      limits?.ingress ?? null,
+    )
     return hash
+  }
+
+  /** The single row whose hash starts with `prefix` (6+ chars), for the mutations keyed by the short hash. */
+  const byPrefix = (prefix: string): Row => {
+    const matches = list.all().filter((r) => r.token_hash.startsWith(prefix))
+    if (prefix.length < 6 || matches.length !== 1)
+      throw new Error(
+        `"${prefix}" must match exactly one token hash (6+ characters)`,
+      )
+    return matches[0]!
   }
 
   return {
     /** A new `wcm_gateway_<32 hex>` token. The plain value is returned once and never stored. */
-    create(opts: {
-      label: string
-      scopes: readonly string[]
-      expiresAt?: number | null
-    }) {
+    create(opts: TokenLimits) {
       const token = `wcm_gateway_${randomHex(16)}`
-      const hash = add(token, opts.label, opts.scopes, opts.expiresAt ?? null)
+      const hash = add(
+        token,
+        opts.label,
+        opts.scopes,
+        opts.expiresAt ?? null,
+        false,
+        opts,
+      )
       return { token, hash }
     },
     /**
@@ -128,13 +223,37 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
       return { token, hash }
     },
     /** Registers a token that already exists elsewhere (a product's `mck_…`). Only its hash is kept. */
-    importToken(opts: {
-      token: string
-      label: string
-      scopes: readonly string[]
-      expiresAt?: number | null
-    }) {
-      return add(opts.token, opts.label, opts.scopes, opts.expiresAt ?? null)
+    importToken(opts: TokenLimits & { token: string }) {
+      return add(
+        opts.token,
+        opts.label,
+        opts.scopes,
+        opts.expiresAt ?? null,
+        false,
+        opts,
+      )
+    },
+    /**
+     * Imports or refreshes a product-issued token in the gateway (#32): the same plain token re-provisioned
+     * updates label/scopes/expiry/limits/ingress and un-revokes this side. The product side (its `api_tokens`
+     * row, including its own `ingress`) must already exist; this only mirrors it here by hash.
+     */
+    provision(opts: TokenLimits & { token: string }): string {
+      checkScopes(opts.scopes)
+      if (opts.label.trim() === '') throw new Error('A token needs a label')
+      checked(opts)
+      const hash = sha256Hex(opts.token)
+      upsert.run(
+        hash,
+        opts.label,
+        opts.scopes.join(','),
+        opts.expiresAt ?? null,
+        now(),
+        opts.callsPerMinute ?? null,
+        opts.bytesPerDay ?? null,
+        opts.ingress ?? null,
+      )
+      return hash
     },
     /** The caller behind `Authorization: Bearer <token>` (or the bare token), or `null` when it is missing, unknown, revoked or expired. */
     authenticate(request: Request): GatewayPrincipal | null {
@@ -148,6 +267,9 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
         scopes: row.scopes.split(','),
         ctx: null,
         label: row.label,
+        callsPerMinute: row.calls_per_minute,
+        bytesPerDay: row.bytes_per_day,
+        ingress: row.ingress === null ? null : parseIngress(row.ingress),
       }
     },
     /** The admin behind `Authorization: Bearer wcm_admin_…`, or `null`. Agent tokens never pass, whatever their scopes. */
@@ -164,14 +286,70 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     list: () => list.all().map(info),
     /** Revokes by hash prefix; the prefix must match exactly one token. */
     revoke(prefix: string): TokenInfo {
-      const matches = list.all().filter((r) => r.token_hash.startsWith(prefix))
-      if (prefix.length < 6 || matches.length !== 1)
-        throw new Error(
-          `"${prefix}" must match exactly one token hash (6+ characters)`,
-        )
-      const row = matches[0]!
-      revoke.run(row.token_hash)
+      const row = byPrefix(prefix)
+      revokeStmt.run(row.token_hash)
       return { ...info(row), revoked: true }
+    },
+    /**
+     * Sets or clears a token's per-token caps / recorded ingress (#30, #32), by hash prefix. `undefined` keeps
+     * the current value; `null` clears it back to the global default (or, for ingress, to "not recorded").
+     */
+    setLimits(
+      prefix: string,
+      next: {
+        callsPerMinute?: number | null
+        bytesPerDay?: number | null
+        ingress?: Ingress | null
+      },
+    ): TokenInfo {
+      const row = byPrefix(prefix)
+      checked({
+        label: row.label,
+        scopes: row.scopes.split(','),
+        callsPerMinute: next.callsPerMinute,
+        bytesPerDay: next.bytesPerDay,
+        ingress: next.ingress,
+      })
+      setLimitsStmt.run(
+        next.callsPerMinute === undefined
+          ? row.calls_per_minute
+          : next.callsPerMinute,
+        next.bytesPerDay === undefined ? row.bytes_per_day : next.bytesPerDay,
+        next.ingress === undefined ? row.ingress : next.ingress,
+        row.token_hash,
+      )
+      return info(byPrefix(row.token_hash))
+    },
+    /**
+     * Resolves a token for `token check` / the admin check (#32): by plain token, full hash, hash prefix
+     * (6+ hex chars) or exact label, in that order. `null` when nothing matches; throws when ambiguous.
+     */
+    inspect(selector: string): TokenInfo | null {
+      const all = list.all()
+      const one = (matches: Row[], what: string): Row | null => {
+        if (matches.length === 0) return null
+        if (matches.length > 1)
+          throw new Error(
+            `"${selector}" matches ${matches.length} tokens by ${what}`,
+          )
+        return matches[0]!
+      }
+      const byHash = find.get(selector)
+      if (byHash) return info(byHash)
+      const byPlain = find.get(sha256Hex(selector))
+      if (byPlain) return info(byPlain)
+      if (/^[0-9a-f]{6,64}$/.test(selector)) {
+        const hit = one(
+          all.filter((r) => r.token_hash.startsWith(selector)),
+          'hash prefix',
+        )
+        if (hit) return info(hit)
+      }
+      const byLabel = one(
+        all.filter((r) => r.label === selector),
+        'label',
+      )
+      return byLabel ? info(byLabel) : null
     },
   }
 }

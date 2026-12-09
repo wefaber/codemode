@@ -54,14 +54,28 @@ Each call `await codemode.todo.items.create({ ... })` becomes one `POST <product
 ```bash
 bun src/cli.ts catalog publish ./spec.json --url https://checklist.wefaber.net [--accept-major]
 bun src/cli.ts catalog list
-bun src/cli.ts token create --label hermes --scopes checklist:write,wegraph:read [--days 90]
+bun src/cli.ts token create --label hermes --scopes checklist:write,wegraph:read [--days 90] [--calls-per-minute 60] [--bytes-per-day 1048576]
 echo "$OLD_PRODUCT_TOKEN" | bun src/cli.ts token import --label "mychecklist agent" --scopes checklist:write
+bun src/cli.ts token provision --label "mychecklist agent" --scopes checklist:write --ingress public|tailnet \
+  [--product checklist] [--days 90] [--token-file <path>] [--env-out ~/deploy/env/<agent>.env]
+bun src/cli.ts token check <token|hash|hash-prefix|label> [--ingress public|tailnet]
+bun src/cli.ts token limits <hash-prefix> [--calls-per-minute N|none] [--bytes-per-day N|none] [--ingress public|tailnet|none]
 bun src/cli.ts token list
 bun src/cli.ts token revoke <hash-prefix>
 bun src/cli.ts token admin-create --label panel [--days 365]   # for the panel process (D6), scope `admin`
 ```
 
 `catalog publish` validates the spec (ids, scopes, semver), because the gateway builds code and routes from it. A different major than the one on record is refused without `--accept-major`: agents code against the old shape. `token create` prints the token once; only its sha256 is stored. `token import` registers a token a product already issued (`mck_…`) so it keeps working.
+
+Per-token caps (#30) are optional columns on the token row (`calls_per_minute`, `bytes_per_day`): set at `create`/`import`/`provision`, changed later with `token limits` (CLI), the panel's Límites dialog or `POST /admin/tokens/limits`. A number is that token's own cap; `none`/`null` clears it back to the global env limit (`WCM_CALLS_PER_MINUTE`, `WCM_MAX_BYTES_PER_DAY`) — the per-token value, when set, is the one enforced. Panel changes are audited in `runs` (`kind=admin`, `ops=["tokens.limits"]`).
+
+### Agent tokens are a pair: product + gateway (#32)
+
+A token an agent uses through the gateway exists in **two** places: the product's own token table (outside this repo — each product issues and stores it there, including the `ingress` that token must present) and this gateway's `tokens` table, keyed by the same token's sha256. The gateway forwards only `x-wcm-token-hash`; the product looks the hash up and requires the token's `ingress` to match the path the gateway's call arrives on. Two failure modes follow, and both used to surface as a mute `UNAUTHENTICATED`: the stored secret belongs to a token that was revoked (on either side), and the product token was created with `ingress=tailnet` while the gateway reaches the product over its public URL.
+
+The gateway half of the fix is `token provision`: create the token **in the product first**, with the ingress the product will require, then provision the same plain secret here. The rule for that ingress is just "how does this gateway reach the product?", which is whatever URL the catalog holds for it: a public `https://…` URL means `public`; a tailnet-only host (`*.ts.net`, CGNAT) means `tailnet`. `token provision --product <name>` derives it from the catalog URL when `--ingress` is omitted (and warns loudly when an explicit value disagrees). Provision imports or refreshes the gateway row (re-running it fixes label/scopes/expiry/limits/ingress and un-revokes this side), records the expected ingress on the token, and with `--env-out` writes the secret to that env file with mode 600 (`WCM_AGENT_TOKEN` by default). It never prints the token. **The product half — creating the token and its `ingress` in the product's database — lives in the product's repo and is not done by anything here.**
+
+`token check <selector> [--ingress public|tailnet]` (and `GET /admin/tokens/check?prefix=…&ingress=…`) verifies this side of the pair on demand: it resolves the token by plain token, hash, hash prefix or exact label and reports revoked/expired state plus the recorded ingress against the expected one, exiting non-zero with the reason named instead of letting it fail later as `UNAUTHENTICATED` in a run. `deploy-gateway.sh` runs it in preflight when `CODEMODE_TOKEN_CHECK` (and optionally `CODEMODE_TOKEN_INGRESS`) is set; unset, deploys behave exactly as before.
 
 ### `/admin` (D6)
 
@@ -110,6 +124,8 @@ script installs the unit if the host lacks it.
 ## Budgets
 
 Per token, three limits, all answering `RATE_LIMITED`: runs per minute (in memory), calls to products per minute and result bytes per day (both in SQLite, tables `call_usage` and `usage`). Each forwarded call counts one, whichever product serves it; a call over the limit fails inside the code (catchable, `RATE_LIMITED` in the message) and never reaches the product. The window is a fixed calendar minute: a token can spend its limit at the end of one minute and again at the start of the next. The default of 600 is 10 calls per second sustained: one run is capped at 50 calls (R6) and 60 runs per minute could make 3000, so 600 is a real ceiling (a maximal run uses 8% of it) and still lets ~60 average runs of 10 calls through. Raise it per deployment with `WCM_CALLS_PER_MINUTE`.
+
+A token may carry its own caps instead (#30: columns `calls_per_minute` / `bytes_per_day` on `tokens`, `NULL` = no own cap). Where the gateway enforces calls/minute and bytes/day it reads the token's own value first and only falls back to the global env limit when the token has none — so a low cap limits exactly that token (`RATE_LIMITED`, other tokens untouched), and a higher one deliberately raises that token above the deployment default. Runs per minute stays global-only. Bytes/day tracking already existed (`usage` table fed from audit rows), so no new accounting was needed.
 
 ## Not done yet
 

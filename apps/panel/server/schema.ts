@@ -67,6 +67,9 @@ type Token = {
   revoked: boolean
   createdAt: number
   lastUsedAt: number | null
+  callsPerMinute: number | null
+  bytesPerDay: number | null
+  ingress: string | null
 }
 type Stats = {
   runs: number
@@ -101,7 +104,9 @@ type BudgetToken = {
   label: string
   expired: boolean
   callsThisMinute: number
+  callsPerMinute: number
   bytesToday: number
+  bytesPerDay: number
   bytesLeft: number
 }
 type Budgets = {
@@ -192,6 +197,9 @@ const TokenRef = builder.objectRef<Token>('Token').implement({
     revoked: t.exposeBoolean('revoked'),
     createdAt: t.exposeFloat('createdAt'),
     lastUsedAt: t.exposeFloat('lastUsedAt', { nullable: true }),
+    callsPerMinute: t.exposeInt('callsPerMinute', { nullable: true }),
+    bytesPerDay: t.exposeFloat('bytesPerDay', { nullable: true }),
+    ingress: t.exposeString('ingress', { nullable: true }),
   }),
 })
 
@@ -258,7 +266,9 @@ const BudgetTokenRef = builder.objectRef<BudgetToken>('BudgetToken').implement({
     label: t.exposeString('label'),
     expired: t.exposeBoolean('expired'),
     callsThisMinute: t.exposeInt('callsThisMinute'),
+    callsPerMinute: t.exposeInt('callsPerMinute'),
     bytesToday: t.exposeFloat('bytesToday'),
+    bytesPerDay: t.exposeFloat('bytesPerDay'),
     bytesLeft: t.exposeFloat('bytesLeft'),
   }),
 })
@@ -314,6 +324,24 @@ const RevokedRef = builder
     fields: (t) => ({
       hash: t.exposeString('hash'),
       label: t.exposeString('label'),
+    }),
+  })
+
+const LimitedTokenRef = builder
+  .objectRef<{
+    hash: string
+    label: string
+    callsPerMinute: number | null
+    bytesPerDay: number | null
+    ingress: string | null
+  }>('LimitedToken')
+  .implement({
+    fields: (t) => ({
+      hash: t.exposeString('hash'),
+      label: t.exposeString('label'),
+      callsPerMinute: t.exposeInt('callsPerMinute', { nullable: true }),
+      bytesPerDay: t.exposeFloat('bytesPerDay', { nullable: true }),
+      ingress: t.exposeString('ingress', { nullable: true }),
     }),
   })
 
@@ -389,12 +417,37 @@ builder.mutationType({
         label: t.arg.string({ required: true }),
         scopes: t.arg.stringList({ required: true }),
         days: t.arg.int(),
+        callsPerMinute: t.arg.int(),
+        bytesPerDay: t.arg.float(),
       },
-      resolve: (_, { label, scopes, days }, ctx) =>
+      resolve: (_, { label, scopes, days, callsPerMinute, bytesPerDay }, ctx) =>
         ctx.gateway.post<{ token: string; hash: string }>('/tokens/create', {
           label,
           scopes,
           days: days ?? null,
+          callsPerMinute: callsPerMinute ?? null,
+          bytesPerDay: bytesPerDay ?? null,
+        }),
+    }),
+    setTokenLimits: t.field({
+      type: LimitedTokenRef,
+      args: {
+        prefix: t.arg.string({ required: true }),
+        callsPerMinute: t.arg.int(),
+        bytesPerDay: t.arg.float(),
+      },
+      resolve: (_, { prefix, callsPerMinute, bytesPerDay }, ctx) =>
+        ctx.gateway.post<{
+          hash: string
+          label: string
+          callsPerMinute: number | null
+          bytesPerDay: number | null
+          ingress: string | null
+        }>('/tokens/limits', {
+          prefix,
+          // Absent (undefined) keeps the current cap on the gateway; null clears it to the global.
+          callsPerMinute,
+          bytesPerDay,
         }),
     }),
     revokeToken: t.field({

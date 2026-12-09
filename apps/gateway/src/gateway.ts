@@ -194,12 +194,15 @@ export function createGateway(deps: GatewayDeps) {
         ),
         runId,
       }
+    // Per-token caps win over the global env limits when set (#30); `null` means "use the global".
+    const bytesLimit = principal.bytesPerDay ?? config.maxBytesPerDay
+    const callsLimit = principal.callsPerMinute ?? config.callsPerMinute
     const used = usedToday.get(principal.tokenId, day())?.bytes ?? 0
-    if (used >= config.maxBytesPerDay)
+    if (used >= bytesLimit)
       return {
         outcome: rejected(
           'RATE_LIMITED',
-          'The daily result budget of this token is exhausted',
+          `The daily result budget of this token is exhausted (${bytesLimit} bytes/day)`,
         ),
         runId,
       }
@@ -237,10 +240,10 @@ export function createGateway(deps: GatewayDeps) {
             {
               onCall: (id, product) => {
                 // Before anything else: a refused call is not in `ops` and never reaches the product.
-                if (!callBudget.take(principal.tokenId))
+                if (!callBudget.take(principal.tokenId, callsLimit))
                   throw new OpError(
                     'RATE_LIMITED',
-                    `This token reached ${config.callsPerMinute} product calls per minute; ` +
+                    `This token reached ${callsLimit} product calls per minute; ` +
                       'retry in the next minute, or make fewer calls (filter inside the code, return only what you need)',
                   )
                 ops.push(id)
