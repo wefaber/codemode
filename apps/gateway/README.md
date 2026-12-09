@@ -54,14 +54,58 @@ Each call `await codemode.todo.items.create({ ... })` becomes one `POST <product
 ```bash
 bun src/cli.ts catalog publish ./spec.json --url https://checklist.wefaber.net [--accept-major]
 bun src/cli.ts catalog list
-bun src/cli.ts token create --label hermes --scopes checklist:write,wegraph:read [--days 90]
+bun src/cli.ts token create --label hermes --scopes checklist:write,wegraph:read [--days 90] [--calls-per-minute 60] [--bytes-per-day 1048576]
 echo "$OLD_PRODUCT_TOKEN" | bun src/cli.ts token import --label "mychecklist agent" --scopes checklist:write
+bun src/cli.ts token provision --label "mychecklist agent" --scopes checklist:write --ingress public|tailnet \
+  [--product checklist] [--days 90] [--token-file <path>] [--env-out ~/deploy/env/<agent>.env]
+bun src/cli.ts token check <token|hash|hash-prefix|label> [--ingress public|tailnet]
+bun src/cli.ts token limits <hash-prefix> [--calls-per-minute N|none] [--bytes-per-day N|none] [--ingress public|tailnet|none]
 bun src/cli.ts token list
 bun src/cli.ts token revoke <hash-prefix>
 bun src/cli.ts token admin-create --label panel [--days 365]   # for the panel process (D6), scope `admin`
 ```
 
 `catalog publish` validates the spec (ids, scopes, semver), because the gateway builds code and routes from it. A different major than the one on record is refused without `--accept-major`: agents code against the old shape. `token create` prints the token once; only its sha256 is stored. `token import` registers a token a product already issued (`mck_…`) so it keeps working.
+
+Per-token caps (#30) are optional columns on the token row (`calls_per_minute`, `bytes_per_day`): set at `create`/`import`/`provision`, changed later with `token limits` (CLI), the panel's Límites dialog or `POST /admin/tokens/limits`. A number is that token's own cap; `none`/`null` clears it back to the global env limit (`WCM_CALLS_PER_MINUTE`, `WCM_MAX_BYTES_PER_DAY`) — the per-token value, when set, is the one enforced. Panel changes are audited in `runs` (`kind=admin`, `ops=["tokens.limits"]`).
+
+### Agent tokens are a pair: product + gateway (#32)
+
+A token an agent uses through the gateway exists in **two** places: the product's own token table (outside this repo — each product issues and stores it there, including the `ingress` that token must present) and this gateway's `tokens` table, keyed by the same token's sha256. The gateway forwards only `x-wcm-token-hash`; the product looks the hash up and requires the token's `ingress` to match the path the gateway's call arrives on. Two failure modes follow, and both used to surface as a mute `UNAUTHENTICATED`: the stored secret belongs to a token that was revoked (on either side), and the product token was created with `ingress=tailnet` while the gateway reaches the product over its public URL.
+
+The gateway half of the fix is `token provision`: create the token **in the product first**, with the ingress the product will require, then provision the same plain secret here. The rule for that ingress is just "how does this gateway reach the product?", which is whatever URL the catalog holds for it: a public `https://…` URL means `public`; a tailnet-only host (`*.ts.net`, CGNAT) means `tailnet`. `token provision --product <name>` derives it from the catalog URL when `--ingress` is omitted (and warns loudly when an explicit value disagrees). Provision imports or refreshes the gateway row (re-running it fixes label/scopes/expiry/limits/ingress and un-revokes this side), records the expected ingress on the token, and with `--env-out` writes the secret to that env file with mode 600 (`WCM_AGENT_TOKEN` by default). It never prints the token. **The product half — creating the token and its `ingress` in the product's database — lives in the product's repo and is not done by anything here.**
+
+`token check <selector> [--ingress public|tailnet]` (and `GET /admin/tokens/check?prefix=…&ingress=…`) verifies this side of the pair on demand: it resolves the token by plain token, hash, hash prefix or exact label and reports revoked/expired state plus the recorded ingress against the expected one, exiting non-zero with the reason named instead of letting it fail later as `UNAUTHENTICATED` in a run. `deploy-gateway.sh` runs it in preflight when `CODEMODE_TOKEN_CHECK` (and optionally `CODEMODE_TOKEN_INGRESS`) is set; unset, deploys behave exactly as before.
+
+### Export, restore and scheduled backup (#18 follow-up, D7)
+
+The gateway's only state is `gateway.sqlite` on this host: catalog, tokens and audit `runs`. During the 2026-12-02 outage a replacement gateway came up against an empty database — `products: 0`, and every existing token stopped working, because the products and tokens lived nowhere else. The portable mechanism below exists so a fresh host can be rebuilt from a manifest instead of from memory.
+
+**Why restoring a hash restores the token.** Lookup is `sha256Hex(candidate) === token_hash` (`tokens.ts`, `authenticate`): unsalted sha256 of the presented plain token, compared to the stored hash — no salt, no pepper, no secret involved. So whoever presents the original plain token again still authenticates after a restore, and the manifest never needs (and never contains) a plain token. A hash by itself still cannot log in — the gateway hashes what is presented — but treat manifest files as sensitive anyway: they carry every token's hash, label, scopes and caps.
+
+```bash
+bun src/cli.ts catalog export [--out <manifest.json>]     # stdout, or a mode-600 file
+bun src/cli.ts catalog restore --from-manifest <manifest.json> [--accept-major]
+bun src/cli.ts token restore --from-manifest <manifest.json>    # tokens only, products untouched
+bun src/cli.ts db backup --out <copy.sqlite>               # consistent VACUUM INTO copy (never cp a live WAL db)
+```
+
+- **Manifest shape** (`version: 1`): `products[]` is `{spec, url}` per product — exactly what `catalog publish` consumes, replayed through the same publish on restore (specs re-validated; a conflicting major still needs `--accept-major`). `tokens[]` is `{label, hash, scopes, expiresAt, revoked, ingress, callsPerMinute, bytesPerDay}` per token, admin tokens included, restored through the token store's hash-based upsert. **Idempotent**: re-running a restore updates the same rows in place.
+- **What it deliberately does not cover**: audit `runs` and the budget counters (`usage`, `call_usage`) are lost in a contingency restore — accepted by D7. `db backup` (below) is the full-fidelity copy that keeps them. Plain tokens are never in the manifest (they are never stored anywhere by the gateway); `WCM_GATEWAY_SECRET` lives in the env file, not the manifest.
+- **Contingency restore on a fresh host**: point `WCM_GATEWAY_DB` at the new empty sqlite file, run `catalog restore --from-manifest <manifest.json>`, start the gateway, and sanity-check with `catalog list` + `token check`. Agents keep working with the tokens they already hold.
+
+**Scheduled backup.** [`deploy/codemode-gateway-backup.timer`](deploy/codemode-gateway-backup.timer) runs [`deploy/backup-gateway.sh`](deploy/backup-gateway.sh) daily (persistent: a missed run fires at boot), writing a timestamped manifest **and** a `VACUUM INTO` copy into a staging directory. Install on the VPS:
+
+```bash
+sudo install -m644 apps/gateway/deploy/codemode-gateway-backup.service apps/gateway/deploy/codemode-gateway-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now codemode-gateway-backup.timer
+# optional, no secrets in it: ~/deploy/env/codemode-gateway-backup.env
+#   WCM_BACKUP_DIR=/srv/codemode/data/backups   (default; must stay under a ReadWritePaths entry of the unit)
+#   WCM_GATEWAY_DB=/srv/codemode/data/gateway.sqlite
+#   WCM_BACKUP_KEEP_DAYS=14                     (0 keeps everything)
+```
+
+**Off-VPS copy is an operator step, on purpose.** The timer lands files only in a local staging directory; no host, credential or key is configured in the units or the script. Copy that directory off the box on a schedule the operator owns (for example an rsync/SSH or restic job run _from the receiving host_, reading this staging dir over SSH/tailnet), and rehearse `catalog restore` from a copied manifest before trusting it. A backup that has never been restored is a hope, not a backup.
 
 ### `/admin` (D6)
 
@@ -82,7 +126,9 @@ slots    /srv/codemode/{blue,green} -> release        codemode-gateway@<slot>.se
 live     /srv/codemode/current      -> slot          what nginx proxies
 data     /srv/codemode/data/gateway.sqlite           shared by both slots
 env      ~/deploy/env/codemode-gateway.env           WCM_GATEWAY_SECRET + WCM_GATEWAY_DB (600, never in the repo)
-         ~/deploy/env/codemode-gateway-<slot>.env    PORT of that slot
+         ~/deploy/env/codemode-gateway-<slot>.env    PORT of that slot (+ WCM_ADMIN_SOCKET, see below)
+admin    /run/wefaber/codemode-gateway-<slot>.sock   /admin only, when the slot env sets WCM_ADMIN_SOCKET
+         /run/wefaber/codemode-gateway.sock          stable symlink -> live slot's socket (what the panel dials)
 ```
 
 The deploy starts the new release in the **idle** slot, requires `GET /health` **and** `GET /ready` to
@@ -99,6 +145,8 @@ can exercise the whole flow — including a forced failure — before touching t
 `deploy/codemode-gateway@.service` and `deploy/nginx-mcp.wefaber.net.conf` are the templates; the
 script installs the unit if the host lacks it.
 
+**Admin socket (paso 7, issue #29).** When a slot env sets `WCM_ADMIN_SOCKET=/run/wefaber/codemode-gateway-<slot>.sock`, the gateway serves only `/admin/*` on that unix socket (no TCP port, no nginx) and the panel dials the stable symlink `/run/wefaber/codemode-gateway.sock` (`WCM_ADMIN_URL=http://unix:/run/wefaber/codemode-gateway.sock:/admin` in the panel env). The unit creates the socket `0770` (`UMask=0007`; panel and gateway run as the same user) and writes under `ProtectSystem=strict` via `ReadWritePaths=/srv/codemode/data /run/wefaber`. `deploy-gateway.sh` health-checks the idle slot's socket (401 without a token) before switching, repoints the stable symlink at the switch and restores it on rollback; its systemd preflight also installs the shared `/etc/tmpfiles.d/wefaber.conf` so `/run/wefaber` `0770 root:www-data` comes back after a reboot. The unit's `ExecStartPost` recreates the stable symlink at boot, but only when its own slot is the live one (`/srv/codemode/current`). Until a slot env defines `WCM_ADMIN_SOCKET`, `/admin` stays loopback-TCP only and all of this is a no-op — setting the variable is a live-host step (see `apps/panel/deploy/README.md`, paso 7).
+
 **Reboots.** Only the live slot is `enable`d in systemd (the deploy enables the new live slot and disables the old one after the switch), so a host reboot brings the gateway back on its own. Before this, a reboot left both slots stopped and nginx answered 502.
 
 **What Cloudflare does in front.** `mcp.wefaber.net` is a proxied CNAME to the apex (this VPS), and the route `mcp.wefaber.net/*` runs the Worker `mcp-failover`, which falls back to the tunnel `mcp-pc` when the origin errors. If the gateway is down, the symptom is therefore a Cloudflare `530` (error 1033) rather than a `502`: on the VPS check `systemctl is-active codemode-gateway@<slot>` and `curl -s http://127.0.0.1:<PORT of the slot>/health` first.
@@ -106,6 +154,8 @@ script installs the unit if the host lacks it.
 ## Budgets
 
 Per token, three limits, all answering `RATE_LIMITED`: runs per minute (in memory), calls to products per minute and result bytes per day (both in SQLite, tables `call_usage` and `usage`). Each forwarded call counts one, whichever product serves it; a call over the limit fails inside the code (catchable, `RATE_LIMITED` in the message) and never reaches the product. The window is a fixed calendar minute: a token can spend its limit at the end of one minute and again at the start of the next. The default of 600 is 10 calls per second sustained: one run is capped at 50 calls (R6) and 60 runs per minute could make 3000, so 600 is a real ceiling (a maximal run uses 8% of it) and still lets ~60 average runs of 10 calls through. Raise it per deployment with `WCM_CALLS_PER_MINUTE`.
+
+A token may carry its own caps instead (#30: columns `calls_per_minute` / `bytes_per_day` on `tokens`, `NULL` = no own cap). Where the gateway enforces calls/minute and bytes/day it reads the token's own value first and only falls back to the global env limit when the token has none — so a low cap limits exactly that token (`RATE_LIMITED`, other tokens untouched), and a higher one deliberately raises that token above the deployment default. Runs per minute stays global-only. Bytes/day tracking already existed (`usage` table fed from audit rows), so no new accounting was needed.
 
 ## Not done yet
 

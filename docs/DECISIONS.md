@@ -183,3 +183,87 @@ Hace falta gestionar el gateway (catálogo, tokens, runs, presupuestos, salud) s
 
 Lo que queda fuera de v1: editar límites por token (hoy son globales por env), ejecutar código desde el panel y SSE (el panel consulta cada 15-30 s).
 
+---
+
+## D7 — WeGraph detrás del gateway y un solo estándar para todo producto
+
+**Estado: propuesta** (2026-12-09), para el issue #18 de `wefaber/codemode`. El issue pide una «D6 nueva»: esa numeración ya está ocupada por el panel (arriba), así que esta decisión es **D7**. No implementa nada: fija el alcance, la lista de productos y el estándar exigible; la implementación va en cada repo dueño.
+
+### Contexto y evidencia
+
+Durante la caída del VPS del 2026-12-02 se levantó un gateway de contingencia en una PC y arrancó con `products: 0`: sin el `gateway.sqlite` del VPS no hay catálogo, y WeGraph no se pudo registrar en absoluto. Es la prueba operativa del problema que D1 quiso evitar: hoy WeGraph vive en su propio MCP (`wegraph.wefaber.net/mcp`), sin `spec.json` ni `POST /codemode/execute` publicados, así que cada agente acumula un endpoint y un token por producto.
+
+Barrido de solo lectura de los repos hermanos en esta máquina (HEAD local, 2026-12-09):
+
+| Repo local | `spec.json`/`client.d.ts` | `/codemode/execute` | `verify` |
+|---|---|---|---|
+| `herramientas/wegraph-work/ui` (copia local; el trabajo vive en `wefaber/wegraph`) | no | sí, a mano (`server/core/codemode.ts`) | sí, pero no chequea spec |
+| `herramientas/kit` | no | no (stdio) | sí, sin chequeo de spec |
+| `faku-org/mychecklist` | sí (`server/mcp/generated/`) | sí | sí, **sin** `wcm check` todavía |
+| `WeFaber/eternum/eternum-board` | sí (`services/generated/`) | sí (`server/codemode.ts`) | sí, incluye `gen:check` |
+| `herramientas/cdn-panel` | no | no (REST `/api/*`, tokens propios) | no |
+| `herramientas/wepanel` | no | no (tiene `/mcp` propio de panel) | no |
+| `faku-org/mindvault` | no | no (API Elysia de memorias) | no |
+| `faku-org/jobit` | no | no (tiene workspace `mcp/`) | no (usa `check`) |
+| `faku-org/learnit` | no | no (Astro + API con sesión de usuario) | no (usa `check`) |
+
+Detalle que importa: la copia local de WeGraph ya trae un `codemode.ts` con implementación propia de la identidad firmada y un `codemodeSpec()` armado a mano. Es un puente útil, pero **copia** lo que D5 dejó en `@wefaber/codemode-mcp` para que nadie lo copie. El estándar de abajo lo reemplaza, no lo consagra.
+
+### Decisión
+
+1. **WeGraph pasa a ser un producto Code Mode más.** Los agentes lo alcanzan como `codemode.wegraph.*` a través de `mcp.wefaber.net` con el token del gateway (D1, D5). El trabajo de producto (registry, spec, execute publicado) se trackea en `wefaber/wegraph`; este repo solo pone el estándar y el catálogo.
+2. **El `/mcp` standalone de WeGraph queda como alias de compatibilidad hasta que los clientes migren**, y recién ahí se depreca. Esto precisa lo que D1 dijo («wegraph conserva su `/mcp` para desarrollo y para quien quiera ir directo»): el uso directo sigue existiendo durante la transición, pero deja de ser el camino recomendado para agentes. Criterio de salida, verificable y no «cuando parezca»: el alias se anuncia deprecado cuando (a) `codemode.wegraph.*` responde en producción vía el gateway con un token de gateway, (b) ninguna config de agente conocida apunta a `wegraph.wefaber.net/mcp`, y (c) la auditoría del producto muestra 30 días sin tráfico directo. Cumplido, se comunica la baja con una ventana de aviso; no hay fecha fija inventada.
+
+### El estándar que todo producto en catálogo debe cumplir
+
+Verificado contra el código de este repo, no contra la intención:
+
+1. **Registry en `@wefaber/codemode`** (`createRegistry`/`defineOp`, `packages/core/src/registry.ts`): nombre de producto en minúsculas, ops `<producto>.<recurso>.<verbo>`, scope `<producto>:(read|write|admin)` y versión semver. Es exactamente lo que `parseSpec` exige al publicar (`apps/gateway/src/catalog.ts`): rechaza ids fuera del producto, scopes inválidos, duplicados y majors no aceptadas.
+2. **`POST /codemode/execute` vía `createWcmHandler` de `@wefaber/codemode-mcp`** (`packages/mcp/src/handler.ts`): una sola superficie `Request → Response` que sirve `/codemode/execute`, `/codemode/search` y `/mcp`. El gateway reenvía cada llamada como un `execute` compuesto (`return await codemode.<op>(input)`, D5), así que el producto no suma endpoints por operación.
+3. **Identidad verificada con `verifyIdentity` de `@wefaber/codemode-mcp`** (`packages/mcp/src/identity.ts`): HMAC-SHA256 sobre los `x-wcm-*` con `WCM_GATEWAY_SECRET`, tolerancia de 60 s; firma inválida o ventana vencida → `null` → 401. El producto aplica además el scope de la op (el gateway no es el único gate, R3/D5) y guarda el `runId` en su auditoría. Nadie copia la implementación: se importa.
+4. **`spec.json` + `client.d.ts` generados del registry**: `wcm gen --registry <módulo> --out <dir>` (`packages/core/src/bin.ts`, `gen.ts`). Commiteados en el repo.
+5. **`bun run verify` en CI falla con la spec stale (R11)**: el script `verify` del producto incluye `wcm check --registry … --out …`, que sale con código 1 si lo generado difiere del registry. Sin esto, el punto 4 se pudre en silencio.
+6. **Publicación en el catálogo**: `catalog publish <spec.json> --url <base>` (CLI del gateway), que valida la spec y guarda URL — la URL nunca sale del gateway (`/catalog` lista productos y conteos por token; `/ready` cuenta productos).
+
+### Lista de productos: dentro o fuera, con motivo
+
+| Producto | Decisión | Motivo / evidencia |
+|---|---|---|
+| **WeGraph** | **Dentro** — el motivo de esta ADR | Hoy: MCP propio sin spec en catálogo. Trabajo en `wefaber/wegraph`: migrar la copia local al estándar (registry + `verifyIdentity` importado + spec generado) y publicar. `/mcp` standalone = alias hasta cumplir el criterio de arriba. |
+| **kit** | **Dentro** (ya decidido en D3) | Es contenido estático versionado, no un servicio con estado: `kit.standards.get`, `kit.themes.get`, `kit.packages.list` como ops. Hoy es stdio sin spec; el CLI generado de D3 cubre el uso local de cero configuración. |
+| **mychecklist** | **Dentro**, falta publicar | El más cerca: spec + `client.d.ts` generados, `/codemode/execute` y ADR propia de gateway. Pendiente: `catalog publish` y sumar `wcm check` al `verify` (hoy su `verify` no lo incluye). |
+| **eternum-board** | **Dentro**, falta publicar | Spec + cliente generados, `execute` propio y `verify` ya incluye `gen:check`. Pendiente: `catalog publish`. Es el molde de referencia junto a mychecklist. |
+| **JobIt** | **Dentro** (objetivo), bloqueado en su repo | Producto principal y ya tiene servidor MCP (`mcp/`, `deploy/jobit-mcp.service`), pero sin registry ni spec: hay que migrar ese MCP al estándar antes de publicar. Sin destino en catálogo este ADR no lo inventa. |
+| **cdn-panel** | **Fuera** por ahora | Superficie de gestión tailnet-only (loopback + Tailscale Funnel) con tokens `CDN_TOKEN` propios y ops privilegiadas (subir/borrar/reindexar): meterlas detrás del gateway amplía la superficie de credenciales de infra sin una lista de ops de agente definida. Reingreso: definir primero ops de lectura (`search`, `list`, `get`) y revisarlas; las de escritura quedan directas. |
+| **WePanel** | **Fuera** por ahora | Panel de gestión tailnet con `/mcp` propio atado a su despliegue interno (directorio de agentes, notificaciones); no hay ops de producto publicables definidas. Publicarlo como está implicaría prometer una superficie que no existe como registry. Reingreso: ops definidas en un registry, igual que JobIt. |
+| **MindVault** | **Fuera** por ahora | Vault personal: la API de memorias existe, pero son datos personales sensibles y no hay ops de agente definidas ni revisión de qué puede ver un token de gateway. Fuera hasta definir un conjunto de ops acotado (p. ej. búsqueda de solo lectura) con esa revisión hecha. |
+| **LearnIt** | **Fuera** por ahora | Producto público con usuarios reales y sesión por cookie; no tiene ops para agentes y su modelo de identidad no mapea a scopes de gateway. Candidato natural a reingreso: lectura del catálogo público. Hasta que haya ops definidas, no entra. |
+
+«Fuera» no es «nunca»: es «no en el catálogo hasta cumplir la condición de reingreso», y queda escrito acá para que el `/catalog` vacío de un producto no se lea como olvido.
+
+### Nota operativa: el catálogo y los tokens no pueden vivir solo en el VPS
+
+Hoy el gateway guarda catálogo, tokens y auditoría únicamente en `gateway.sqlite` (`/srv/codemode/data/gateway.sqlite` en el VPS, `WCM_GATEWAY_DB`). La contingencia del 2026-12-02 lo expuso: el reemplazo arrancó vacío y los tokens existentes dejaron de funcionar. Se decide como **follow-up obligatorio de esta ADR** (no opcional, y con nombre propio en el checklist de abajo):
+
+- **Mecanismo recomendado — export del catálogo y de los tokens, reproducible.** Un comando `catalog export` en el gateway (`apps/gateway/src/cli.ts`) que emite un manifiesto JSON: por producto, `{spec, url}` tal cual entra a `catalog publish`; por token, `{label, hash, scopes, expiraEn, revocado}` — solo hashes, nunca el token en claro. La restauración es `catalog publish` por producto más un restore de tokens por hash (hoy `token import` lee el token en claro por stdin, así que hace falta la vía por hash: p. ej. `token restore` desde el manifiesto). Corre programado (timer/servicio en el deploy) y el manifiesto se guarda fuera del VPS. Ventaja sobre copiar el SQLite: es portable entre versiones y no acopla la recuperación al formato binario de la DB; el replay es exactamente el mismo camino que una publicación normal.
+- **Red de seguridad — backup del SQLite fuera del VPS.** Copia periódica consistente (`VACUUM INTO` o `sqlite3 .backup`, nunca `cp` del archivo en caliente) hacia almacenamiento off-VPS, con retención. Cubre el caso «el export quedó atrás de la última publicación».
+- **Lo que el export no cubre, y se acepta:** la auditoría (`runs`, `call_usage`, `usage`) se pierde en una contingencia. Es reconstruible a futuro y no bloquea que los agentes trabajen; queda explícito para que nadie lo descubra durante un incidente.
+
+### Ingress: el token espejado tiene que declarar por dónde llega (issue #32)
+
+Un token de agente vive en dos lugares: la tabla del producto y la tabla `tokens` del gateway. El gateway firma la identidad y el producto, además de buscar el hash, exige que el `ingress` del token coincida con el camino por el que llegó la llamada. Se fija la regla: **el ingress es el camino por el que el gateway llega al producto, es decir, la URL del catálogo** — URL pública `https://…` → `ingress=public`; host tailnet-only (`*.ts.net`, CGNAT) → `ingress=tailnet`. Un token creado con el ingress equivocado o un secreto que ya no corresponde a ningún token activo produce un 401 mudo del lado del producto, indistinguible de una clave mal copiada.
+
+El alta es un solo comando del lado del gateway (`token provision`: upsert por hash con ingress/límites/scopes, secreto al archivo de entorno mode 600) y el par se verifica con `token check` / `GET /admin/tokens/check` (registrado vs esperado, con el motivo nombrado) antes de diagnosticar credenciales. La creación del token en la tabla del producto y su campo `ingress` quedan en el repo de cada producto: este estándar solo espeja por hash y verifica su mitad.
+
+### Checklist de aceptación del #18 — qué cubre esta ADR y qué no
+
+| Ítem del issue | Estado con esta ADR |
+|---|---|
+| ADR mergeada en `docs/DECISIONS.md` (alcance, lista, plan de deprecación del alias) | **Cubierto por esta decisión** al mergear (es la D7; la «D6» del issue ya era el panel). |
+| WeGraph responde `codemode.wegraph.*` vía `mcp.wefaber.net` con token de gateway | **Bloqueado en `wefaber/wegraph`** (registry + spec + `verifyIdentity` importado + publish) y en la publicación en este repo (`catalog publish` + URL). Esta ADR fija el criterio, no lo implementa. |
+| Cada producto de la tabla en catálogo (`/catalog` lo lista, `/ready` lo cuenta) o explícitamente fuera con motivo | **Cubierto en decisión** (tabla de arriba); el alta en `/catalog` de mychecklist y eternum-board es un `catalog publish` en este repo, y el de kit/JobIt depende de sus registries. |
+| `bun run verify` falla en CI del producto con la spec stale (R11) | **Definido como estándar** (punto 5). Hoy lo cumplen eternum-board (`gen:check` dentro de `verify`) y parcialmente mychecklist (tiene `gen`, falta `wcm check` en su `verify`); el resto, follow-up en cada repo. |
+| Tokens `mck_…` existentes importados con `token import` | **Ya soportado** por el gateway (`apps/gateway/src/cli.ts`, D5); falta ejecutarlo por producto/token cuando cada uno entre al catálogo, no trabajo nuevo de este repo. |
+| Backup off-VPS o export replayable vía `catalog publish` (nota operativa) | **Decidido acá, no implementado.** Follow-up nombrado: comando `catalog export` + restore de tokens por hash en `apps/gateway`, timer de export/backup en el deploy y destino fuera del VPS. Es trabajo de este repo, posterior a esta ADR. |
+
+

@@ -242,6 +242,188 @@ describe('admin: tokens', () => {
   })
 })
 
+describe('admin: per-token limits and check (#30, #32)', () => {
+  test('create accepts caps and ingress; the list and budgets carry them', async () => {
+    const w = world()
+    const made = await w.call('/admin/tokens/create', {
+      body: {
+        label: 'capped',
+        scopes: ['todo:read'],
+        days: 30,
+        callsPerMinute: 9,
+        bytesPerDay: 4096,
+        ingress: 'public',
+      },
+    })
+    expect(made.status).toBe(200)
+    expect(made.body).toMatchObject({
+      callsPerMinute: 9,
+      bytesPerDay: 4096,
+      ingress: 'public',
+    })
+    const list = await w.call('/admin/tokens')
+    const capped = (list.body.tokens as Record<string, unknown>[]).find(
+      (t) => t.label === 'capped',
+    )!
+    expect(capped).toMatchObject({
+      callsPerMinute: 9,
+      bytesPerDay: 4096,
+      ingress: 'public',
+    })
+    const hermes = (list.body.tokens as Record<string, unknown>[]).find(
+      (t) => t.label === 'hermes',
+    )!
+    expect(hermes).toMatchObject({
+      callsPerMinute: null,
+      bytesPerDay: null,
+      ingress: null,
+    })
+
+    const budgets = await w.call('/admin/budgets')
+    const bt = (budgets.body.tokens as Record<string, unknown>[]).find(
+      (t) => t.label === 'capped',
+    )!
+    expect(bt).toMatchObject({ callsPerMinute: 9, bytesPerDay: 4096 })
+    const bh = (budgets.body.tokens as Record<string, unknown>[]).find(
+      (t) => t.label === 'hermes',
+    )!
+    // No own cap: the effective numbers are the globals.
+    expect(bh).toMatchObject({ callsPerMinute: 600, bytesPerDay: 1_000_000 })
+  })
+
+  test('create validates caps and ingress at the edge', async () => {
+    const w = world()
+    for (const extra of [
+      { callsPerMinute: 0 },
+      { callsPerMinute: 1.5 },
+      { bytesPerDay: -1 },
+      { bytesPerDay: 'mucho' },
+      { ingress: 'everywhere' },
+    ]) {
+      const res = await w.call('/admin/tokens/create', {
+        body: { label: 'x', scopes: ['todo:read'], ...extra },
+      })
+      expect(res.status).toBe(400)
+      expect(res.body.error?.code).toBe('VALIDATION')
+    }
+    expect(w.gw.tokens.list().some((t) => t.label === 'x')).toBe(false)
+  })
+
+  test('limits sets and clears caps, audits in runs, and refuses other tokens', async () => {
+    const w = world()
+    const prefix = w.agent.hash.slice(0, 12)
+    const set = await w.call('/admin/tokens/limits', {
+      body: { prefix, callsPerMinute: 3, bytesPerDay: 2048 },
+    })
+    expect(set.body).toEqual({
+      ok: true,
+      hash: prefix,
+      label: 'hermes',
+      callsPerMinute: 3,
+      bytesPerDay: 2048,
+      ingress: null,
+    })
+    const cleared = await w.call('/admin/tokens/limits', {
+      body: { prefix, callsPerMinute: null },
+    })
+    expect(cleared.body).toMatchObject({
+      callsPerMinute: null,
+      bytesPerDay: 2048,
+    })
+
+    const runsBefore = await w.call('/admin/runs')
+    const audit = (runsBefore.body.runs as Record<string, unknown>[]).filter(
+      (r) => r.kind === 'admin',
+    )
+    expect(audit.length).toBe(2)
+    expect(audit[0]).toMatchObject({
+      token: { hash: prefix, label: 'hermes' },
+      ops: ['tokens.limits'],
+    })
+
+    // Nothing to change, bad prefix, and the admin token itself are refused.
+    expect(
+      (await w.call('/admin/tokens/limits', { body: { prefix } })).status,
+    ).toBe(400)
+    expect(
+      (
+        await w.call('/admin/tokens/limits', {
+          body: { prefix: 'abc123', callsPerMinute: 1 },
+        })
+      ).status,
+    ).toBe(404)
+    expect(
+      (
+        await w.call('/admin/tokens/limits', {
+          body: { prefix: w.admin.hash.slice(0, 12), callsPerMinute: 1 },
+        })
+      ).status,
+    ).toBe(404)
+    // Agent tokens cannot open this route at all.
+    expect(
+      (
+        await w.call('/admin/tokens/limits', {
+          token: w.agent.token,
+          body: { prefix, callsPerMinute: 1 },
+        })
+      ).status,
+    ).toBe(401)
+  })
+
+  test('check reports state and ingress mismatch instead of a mute UNAUTHENTICATED', async () => {
+    const w = world()
+    w.gw.tokens.setLimits(w.agent.hash.slice(0, 12), { ingress: 'tailnet' })
+
+    const okRes = await w.call(
+      `/admin/tokens/check?prefix=${w.agent.hash.slice(0, 12)}&ingress=tailnet`,
+    )
+    expect(okRes.body).toMatchObject({
+      ok: true,
+      problems: [],
+      expectedIngress: 'tailnet',
+    })
+    expect(okRes.body.token).toMatchObject({
+      label: 'hermes',
+      ingress: 'tailnet',
+    })
+
+    const mismatch = await w.call(
+      `/admin/tokens/check?prefix=${w.agent.hash.slice(0, 12)}&ingress=public`,
+    )
+    expect(mismatch.body.ok).toBe(false)
+    expect(String(mismatch.body.problems)).toContain('tailnet')
+
+    const unknown = await w.call(
+      '/admin/tokens/check?prefix=abc123&ingress=public',
+    )
+    expect(unknown.status).toBe(404)
+
+    // Revoked is named, not hidden.
+    await w.call('/admin/tokens/revoke', {
+      body: { prefix: w.agent.hash.slice(0, 12) },
+    })
+    const revoked = await w.call(
+      `/admin/tokens/check?prefix=${w.agent.hash.slice(0, 12)}&ingress=tailnet`,
+    )
+    expect(revoked.body.ok).toBe(false)
+    expect(String(revoked.body.problems)).toContain('revocado')
+
+    // Without an expected ingress, an unrecorded one is fine (nothing to compare against).
+    const made = await w.call('/admin/tokens/create', {
+      body: { label: 'fresh', scopes: ['todo:read'] },
+    })
+    const plain = await w.call(
+      `/admin/tokens/check?prefix=${String(made.body.hash)}`,
+    )
+    expect(plain.body.ok).toBe(true)
+    const needs = await w.call(
+      `/admin/tokens/check?prefix=${String(made.body.hash)}&ingress=public`,
+    )
+    expect(needs.body.ok).toBe(false)
+    expect(String(needs.body.problems)).toContain('no tiene ingress registrado')
+  })
+})
+
 describe('admin: catalog', () => {
   test('publish runs the same checks as the CLI, major change included', async () => {
     const w = world()

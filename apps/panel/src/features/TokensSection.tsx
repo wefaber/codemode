@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, Copy, KeyRound, Plus } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Gauge, KeyRound, Plus } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import { Button, Chip, Dialog, Field, Tile } from '@wefaber/ui'
 import {
@@ -12,7 +12,7 @@ import {
   Status,
 } from '@/components/ui.tsx'
 import { ApiError, gql } from '@/lib/api.ts'
-import { dateTime, relative } from '@/lib/format.ts'
+import { bytes, dateTime, relative } from '@/lib/format.ts'
 import { useNow } from '@/lib/useNow.ts'
 import {
   PRODUCTS_QUERY,
@@ -25,6 +25,7 @@ export function TokensSection() {
   const now = useNow()
   const [creating, setCreating] = useState(false)
   const [revoking, setRevoking] = useState<Token | null>(null)
+  const [limiting, setLimiting] = useState<Token | null>(null)
   const [showRevoked, setShowRevoked] = useState(false)
   const [notice, setNotice] = useState('')
   const q = useQuery({
@@ -97,6 +98,16 @@ export function TokensSection() {
                       {t.label}
                     </span>
                     <Mono className="text-muted">{t.hash}</Mono>
+                    <span className="text-meta text-muted">
+                      {t.callsPerMinute !== null
+                        ? `${t.callsPerMinute} calls/min`
+                        : 'calls/min global'}
+                      {' · '}
+                      {t.bytesPerDay !== null
+                        ? `${bytes(t.bytesPerDay)}/día`
+                        : 'bytes/día global'}
+                      {t.ingress ? ` · ingress ${t.ingress}` : ''}
+                    </span>
                   </div>
                   <div className="flex min-w-0 flex-wrap gap-1">
                     {t.scopes.map((s) => (
@@ -129,9 +140,15 @@ export function TokensSection() {
                   <div className="flex items-center justify-between gap-2 md:justify-end">
                     <Status tone={state.tone}>{state.text}</Status>
                     {!t.revoked && (
-                      <Button variant="danger" onClick={() => setRevoking(t)}>
-                        Revocar
-                      </Button>
+                      <>
+                        <Button onClick={() => setLimiting(t)}>
+                          <Gauge size={14} aria-hidden />
+                          Límites
+                        </Button>
+                        <Button variant="danger" onClick={() => setRevoking(t)}>
+                          Revocar
+                        </Button>
+                      </>
                     )}
                   </div>
                 </li>
@@ -146,6 +163,14 @@ export function TokensSection() {
         </p>
       </Tile>
       <CreateDialog open={creating} onClose={() => setCreating(false)} />
+      <LimitsDialog
+        token={limiting}
+        onClose={() => setLimiting(null)}
+        onDone={(label) => {
+          setLimiting(null)
+          setNotice(`Límites actualizados: ${label}.`)
+        }}
+      />
       <RevokeDialog
         token={revoking}
         onClose={() => setRevoking(null)}
@@ -185,6 +210,8 @@ function CreateBody({ onClose }: { onClose: () => void }) {
   const labelId = useId()
   const scopesId = useId()
   const daysId = useId()
+  const callsId = useId()
+  const bytesId = useId()
   const products = useQuery({
     queryKey: ['products'],
     queryFn: () => gql<{ products: Product[] }>(PRODUCTS_QUERY),
@@ -194,6 +221,8 @@ function CreateBody({ onClose }: { onClose: () => void }) {
     Record<string, (typeof LEVELS)[number] | undefined>
   >({})
   const [days, setDays] = useState('90')
+  const [callsPerMinute, setCallsPerMinute] = useState('')
+  const [bytesPerDay, setBytesPerDay] = useState('')
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [tried, setTried] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -201,13 +230,15 @@ function CreateBody({ onClose }: { onClose: () => void }) {
   const create = useMutation({
     mutationFn: () =>
       gql<{ createToken: { token: string; hash: string } }>(
-        'mutation($l: String!, $s: [String!]!, $d: Int) { createToken(label: $l, scopes: $s, days: $d) { token hash } }',
+        'mutation($l: String!, $s: [String!]!, $d: Int, $c: Int, $b: Float) { createToken(label: $l, scopes: $s, days: $d, callsPerMinute: $c, bytesPerDay: $b) { token hash } }',
         {
           l: label.trim(),
           s: Object.entries(levels).flatMap(([p, lv]) =>
             lv ? [`${p}:${lv}`] : [],
           ),
           d: days.trim() ? Number(days) : null,
+          c: callsPerMinute.trim() ? Number(callsPerMinute) : null,
+          b: bytesPerDay.trim() ? Number(bytesPerDay) : null,
         },
       ),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['tokens'] }),
@@ -215,6 +246,8 @@ function CreateBody({ onClose }: { onClose: () => void }) {
 
   const scopes = Object.values(levels).filter(Boolean).length
   const daysN = Number(days)
+  const callsN = Number(callsPerMinute)
+  const bytesN = Number(bytesPerDay)
   const errors = {
     [labelId]: !label.trim()
       ? 'Falta el nombre del agente'
@@ -225,6 +258,16 @@ function CreateBody({ onClose }: { onClose: () => void }) {
     [daysId]:
       days.trim() && (!Number.isInteger(daysN) || daysN < 1 || daysN > 3650)
         ? 'La duración va de 1 a 3650 días, o vacía para que no venza'
+        : null,
+    [callsId]:
+      callsPerMinute.trim() &&
+      (!Number.isInteger(callsN) || callsN < 1 || callsN > 1_000_000)
+        ? 'Las llamadas por minuto van de 1 a 1000000, o vacío para el límite global'
+        : null,
+    [bytesId]:
+      bytesPerDay.trim() &&
+      (!Number.isInteger(bytesN) || bytesN < 1 || bytesN > 1_099_511_627_776)
+        ? 'Los bytes por día van de 1 a 1099511627776, o vacío para el límite global'
         : null,
   }
   const missing = Object.entries(errors).flatMap(([id, text]) =>
@@ -380,6 +423,40 @@ function CreateBody({ onClose }: { onClose: () => void }) {
           Vacío: no vence. Un vencimiento acota el daño si el token se filtra.
         </span>
       </div>
+      <div className="flex flex-wrap gap-4">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={callsId}>Llamadas/min propio</Label>
+          <Field
+            id={callsId}
+            className="max-w-40"
+            inputMode="numeric"
+            placeholder="Global"
+            value={callsPerMinute}
+            invalid={Boolean(errors[callsId] && (tried || touched[callsId]))}
+            onChange={(e) => setCallsPerMinute(e.target.value)}
+            onBlur={() => setTouched((t) => ({ ...t, [callsId]: true }))}
+          />
+          <span className="text-meta text-muted">
+            Vacío: usa el límite global del gateway.
+          </span>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={bytesId}>Bytes/día propio</Label>
+          <Field
+            id={bytesId}
+            className="max-w-48"
+            inputMode="numeric"
+            placeholder="Global"
+            value={bytesPerDay}
+            invalid={Boolean(errors[bytesId] && (tried || touched[bytesId]))}
+            onChange={(e) => setBytesPerDay(e.target.value)}
+            onBlur={() => setTouched((t) => ({ ...t, [bytesId]: true }))}
+          />
+          <span className="text-meta text-muted">
+            Vacío: usa el límite global del gateway.
+          </span>
+        </div>
+      </div>
       {create.isError && (
         <p
           role="alert"
@@ -473,5 +550,197 @@ function RevokeBody({
         </Button>
       </div>
     </>
+  )
+}
+
+function LimitsDialog({
+  token,
+  onClose,
+  onDone,
+}: {
+  token: Token | null
+  onClose: () => void
+  onDone: (label: string) => void
+}) {
+  return (
+    <Dialog
+      open={token !== null}
+      onClose={onClose}
+      title={`Límites de ${token?.label ?? ''}`}
+      closeLabel="Cerrar"
+    >
+      {token && <LimitsBody token={token} onClose={onClose} onDone={onDone} />}
+    </Dialog>
+  )
+}
+
+/**
+ * Per-token caps (#30), with the publish-major confirmation pattern: a summary box plus an explicit
+ * checkbox before the mutation goes through. Empty field = clear back to the gateway's global limit.
+ * Mounted only while the dialog is open, so every opening starts from the token's current values.
+ */
+function LimitsBody({
+  token,
+  onClose,
+  onDone,
+}: {
+  token: Token
+  onClose: () => void
+  onDone: (label: string) => void
+}) {
+  const qc = useQueryClient()
+  const callsId = useId()
+  const bytesId = useId()
+  const confirmId = useId()
+  const [callsPerMinute, setCallsPerMinute] = useState(
+    token.callsPerMinute === null ? '' : String(token.callsPerMinute),
+  )
+  const [bytesPerDay, setBytesPerDay] = useState(
+    token.bytesPerDay === null ? '' : String(token.bytesPerDay),
+  )
+  const [confirm, setConfirm] = useState(false)
+  const [tried, setTried] = useState(false)
+
+  const setLimits = useMutation({
+    mutationFn: () =>
+      gql<{
+        setTokenLimits: {
+          hash: string
+          label: string
+          callsPerMinute: number | null
+          bytesPerDay: number | null
+          ingress: string | null
+        }
+      }>(
+        'mutation($p: String!, $c: Int, $b: Float) { setTokenLimits(prefix: $p, callsPerMinute: $c, bytesPerDay: $b) { hash label callsPerMinute bytesPerDay ingress } }',
+        {
+          p: token.hash,
+          c: callsPerMinute.trim() ? Number(callsPerMinute) : null,
+          b: bytesPerDay.trim() ? Number(bytesPerDay) : null,
+        },
+      ),
+    onSuccess: ({ setTokenLimits: r }) => {
+      void qc.invalidateQueries({ queryKey: ['tokens'] })
+      void qc.invalidateQueries({ queryKey: ['budgets'] })
+      onDone(r.label)
+    },
+  })
+
+  const callsN = Number(callsPerMinute)
+  const bytesN = Number(bytesPerDay)
+  const callsError =
+    callsPerMinute.trim() &&
+    (!Number.isInteger(callsN) || callsN < 1 || callsN > 1_000_000)
+      ? 'Las llamadas por minuto van de 1 a 1000000, o vacío para volver al límite global'
+      : null
+  const bytesError =
+    bytesPerDay.trim() &&
+    (!Number.isInteger(bytesN) || bytesN < 1 || bytesN > 1_099_511_627_776)
+      ? 'Los bytes por día van de 1 a 1099511627776, o vacío para volver al límite global'
+      : null
+  const describeCalls = callsPerMinute.trim()
+    ? `${callsN} calls/min`
+    : 'el límite global de calls/min'
+  const describeBytes = bytesPerDay.trim()
+    ? `${bytesN} bytes/día`
+    : 'el límite global de bytes/día'
+
+  const submit = () => {
+    setTried(true)
+    if (callsError) return document.getElementById(callsId)?.focus()
+    if (bytesError) return document.getElementById(bytesId)?.focus()
+    if (!confirm) return document.getElementById(confirmId)?.focus()
+    setLimits.mutate()
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        submit()
+      }}
+    >
+      <div className="flex flex-wrap gap-4">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={callsId}>Llamadas/min propio</Label>
+          <Field
+            id={callsId}
+            className="max-w-40"
+            inputMode="numeric"
+            placeholder="Global"
+            value={callsPerMinute}
+            invalid={Boolean(callsError && tried)}
+            onChange={(e) => setCallsPerMinute(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={bytesId}>Bytes/día propio</Label>
+          <Field
+            id={bytesId}
+            className="max-w-48"
+            inputMode="numeric"
+            placeholder="Global"
+            value={bytesPerDay}
+            invalid={Boolean(bytesError && tried)}
+            onChange={(e) => setBytesPerDay(e.target.value)}
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-2 rounded-card border border-warning/60 bg-warning/8 p-3">
+        <p className="flex items-start gap-2 text-body-lg">
+          <AlertTriangle
+            size={16}
+            className="mt-0.5 shrink-0 text-warning"
+            aria-hidden
+          />
+          <span>
+            <Mono>{token.hash}</Mono> pasa a {describeCalls} y {describeBytes}.
+            Aplica en el próximo pedido, no toca a otros tokens y queda auditado
+            en Runs. Vacío vuelve al límite global del gateway.
+          </span>
+        </p>
+        <label
+          htmlFor={confirmId}
+          className="flex items-center gap-2 text-body"
+        >
+          <input
+            id={confirmId}
+            type="checkbox"
+            checked={confirm}
+            onChange={(e) => setConfirm(e.target.checked)}
+          />
+          Confirmo el cambio de límites
+        </label>
+      </div>
+      {setLimits.isError && (
+        <p
+          role="alert"
+          className="rounded-card border border-danger/50 bg-danger/8 p-3 text-body"
+        >
+          No se pudieron cambiar (
+          {setLimits.error instanceof ApiError
+            ? setLimits.error.message
+            : 'error inesperado'}
+          ).
+        </p>
+      )}
+      <Missing
+        items={[
+          ...(callsError && tried ? [{ id: callsId, text: callsError }] : []),
+          ...(bytesError && tried ? [{ id: bytesId, text: bytesError }] : []),
+          ...(!confirm && tried
+            ? [{ id: confirmId, text: 'Falta confirmar el cambio de límites' }]
+            : []),
+        ]}
+      />
+      <div className="flex justify-end gap-2">
+        <Button onClick={onClose}>Cancelar</Button>
+        <Button type="submit" variant="primary">
+          <Gauge size={14} aria-hidden />
+          {setLimits.isPending ? 'Guardando…' : 'Guardar límites'}
+        </Button>
+      </div>
+    </form>
   )
 }

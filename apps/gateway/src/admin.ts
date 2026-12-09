@@ -3,7 +3,15 @@ import type { WcmErrorCode } from '@wefaber/codemode'
 import pkg from '../../../package.json' with { type: 'json' }
 import { majorOf, parseSpec, type Catalog } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
-import { ADMIN_SCOPE, type TokenStore } from './tokens.ts'
+import {
+  ADMIN_SCOPE,
+  MAX_BYTES_PER_DAY,
+  MAX_CALLS_PER_MINUTE,
+  parseIngress,
+  INGRESSES,
+  type Ingress,
+  type TokenStore,
+} from './tokens.ts'
 
 /**
  * Operator surface of the gateway (`/admin/*`, D6): plain JSON for the panel process, loopback only, behind a
@@ -156,6 +164,36 @@ export function createAdmin(deps: AdminDeps) {
     `SELECT r.*, t.label FROM runs r LEFT JOIN tokens t ON t.token_hash = r.token_hash
      WHERE r.created_at >= ? ORDER BY r.created_at DESC`,
   )
+  const insertRun = db.prepare(
+    `INSERT INTO runs (run_id, products, token_hash, agent_label, kind, ops, calls, ms, result_bytes, truncated,
+       error_code, spec_versions, via, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  /**
+   * Audits an admin token mutation in `runs` (#30): kind `admin`, no products, target token as subject, so it
+   * shows up in the runs list/filter by that token instead of vanishing. Best-effort: the mutation already landed.
+   */
+  const auditTokenMutation = (tokenHash: string, label: string, op: string) => {
+    try {
+      insertRun.run(
+        crypto.randomUUID(),
+        '',
+        tokenHash,
+        label,
+        'admin',
+        JSON.stringify([op]),
+        0,
+        0,
+        0,
+        0,
+        null,
+        '',
+        'admin',
+        now(),
+      )
+    } catch (err) {
+      deps.onError(err, 'admin: audit token mutation')
+    }
+  }
 
   const short = (hash: string) => hash.slice(0, HASH_SHOWN)
   /** Admin tokens are managed from the host (CLI), never from the panel they unlock. */
@@ -173,6 +211,9 @@ export function createAdmin(deps: AdminDeps) {
       revoked: t.revoked,
       createdAt: t.createdAt,
       lastUsedAt: used.get(t.hash) ?? null,
+      callsPerMinute: t.callsPerMinute,
+      bytesPerDay: t.bytesPerDay,
+      ingress: t.ingress,
     }))
   }
 
@@ -336,13 +377,17 @@ export function createAdmin(deps: AdminDeps) {
         .filter((t) => !t.revoked)
         .map((t) => {
           const used = bytes.get(t.hash) ?? 0
+          // Effective caps (#30): the token's own when set, the global otherwise.
+          const bytesPerDay = t.bytesPerDay ?? config.maxBytesPerDay
           return {
             hash: short(t.hash),
             label: t.label,
             expired: t.expiresAt !== null && t.expiresAt <= now(),
             callsThisMinute: calls.get(t.hash) ?? 0,
+            callsPerMinute: t.callsPerMinute ?? config.callsPerMinute,
             bytesToday: used,
-            bytesLeft: Math.max(0, config.maxBytesPerDay - used),
+            bytesPerDay,
+            bytesLeft: Math.max(0, bytesPerDay - used),
           }
         }),
     }
@@ -398,8 +443,51 @@ export function createAdmin(deps: AdminDeps) {
     }
   }
 
+  /** `undefined` = field absent (keep / no cap), `null` = clear to the global, number = cap. Validated at the edge. */
+  const limitField = (
+    body: Record<string, unknown>,
+    key: 'callsPerMinute' | 'bytesPerDay',
+  ): number | null | undefined => {
+    if (!(key in body) || body[key] === undefined) return undefined
+    const value = body[key]
+    if (value === null) return null
+    const max =
+      key === 'callsPerMinute' ? MAX_CALLS_PER_MINUTE : MAX_BYTES_PER_DAY
+    if (
+      !Number.isInteger(value) ||
+      (value as number) < 1 ||
+      (value as number) > max
+    )
+      throw new AdminError(
+        'VALIDATION',
+        key === 'callsPerMinute'
+          ? `Las llamadas por minuto van de 1 a ${max}, o vacías para usar el límite global`
+          : `Los bytes por día van de 1 a ${max}, o vacíos para usar el límite global`,
+      )
+    return value as number
+  }
+
+  const ingressField = (
+    body: Record<string, unknown>,
+  ): Ingress | null | undefined => {
+    if (!('ingress' in body) || body.ingress === undefined) return undefined
+    if (body.ingress === null) return null
+    if (
+      typeof body.ingress !== 'string' ||
+      !(INGRESSES as readonly string[]).includes(body.ingress)
+    )
+      throw new AdminError(
+        'VALIDATION',
+        'El ingress tiene que ser public o tailnet (o vacío si no se registra)',
+      )
+    return parseIngress(body.ingress)
+  }
+
   const createToken = (body: Record<string, unknown>) => {
     const { label, scopes, days } = body
+    const callsPerMinute = limitField(body, 'callsPerMinute')
+    const bytesPerDay = limitField(body, 'bytesPerDay')
+    const ingress = ingressField(body)
     if (typeof label !== 'string' || label.trim() === '' || label.length > 80)
       throw new AdminError('VALIDATION', 'El nombre va de 1 a 80 caracteres')
     if (!Array.isArray(scopes) || scopes.some((s) => typeof s !== 'string'))
@@ -423,13 +511,141 @@ export function createAdmin(deps: AdminDeps) {
         label: label.trim(),
         scopes: scopes as string[],
         expiresAt: typeof days === 'number' ? now() + days * 86_400_000 : null,
+        // Absent and null both mean "no per-token cap" at creation.
+        callsPerMinute: callsPerMinute ?? null,
+        bytesPerDay: bytesPerDay ?? null,
+        ingress: ingress ?? null,
       })
-      return { token, hash: short(hash) }
+      return {
+        token,
+        hash: short(hash),
+        callsPerMinute: callsPerMinute ?? null,
+        bytesPerDay: bytesPerDay ?? null,
+        ingress: ingress ?? null,
+      }
     } catch (err) {
       throw new AdminError(
         'VALIDATION',
         `No se pudo crear: ${(err as Error).message}`,
       )
+    }
+  }
+
+  const setTokenLimits = (body: Record<string, unknown>) => {
+    const { prefix } = body
+    if (typeof prefix !== 'string' || !/^[0-9a-f]{6,64}$/.test(prefix))
+      throw new AdminError(
+        'VALIDATION',
+        'El prefijo del hash tiene que tener 6 o más caracteres hex',
+      )
+    const callsPerMinute = limitField(body, 'callsPerMinute')
+    const bytesPerDay = limitField(body, 'bytesPerDay')
+    const ingress = ingressField(body)
+    if (
+      callsPerMinute === undefined &&
+      bytesPerDay === undefined &&
+      ingress === undefined
+    )
+      throw new AdminError('VALIDATION', 'No hay ningún límite para cambiar')
+    const matches = agentTokens().filter((t) => t.hash.startsWith(prefix))
+    if (matches.length !== 1)
+      throw new AdminError(
+        'NOT_FOUND',
+        'El prefijo tiene que coincidir con exactamente un token de agente',
+      )
+    try {
+      const t = tokens.setLimits(prefix, {
+        callsPerMinute,
+        bytesPerDay,
+        ingress,
+      })
+      auditTokenMutation(t.hash, t.label, 'tokens.limits')
+      return {
+        hash: short(t.hash),
+        label: t.label,
+        callsPerMinute: t.callsPerMinute,
+        bytesPerDay: t.bytesPerDay,
+        ingress: t.ingress,
+      }
+    } catch (err) {
+      throw new AdminError(
+        'VALIDATION',
+        `No se pudieron cambiar los límites: ${(err as Error).message}`,
+      )
+    }
+  }
+
+  /**
+   * Verifies the gateway half of a product+gateway token pair (#32) instead of a mute UNAUTHENTICATED later:
+   * revoked/expired here, and the ingress recorded at provision time against the ingress the caller expects
+   * for the path the product is reached on (`public` vs `tailnet`). The product half lives in the product repo.
+   */
+  const checkToken = (params: URLSearchParams) => {
+    const selector =
+      params.get('selector') ??
+      params.get('prefix') ??
+      params.get('label') ??
+      ''
+    if (!selector)
+      throw new AdminError(
+        'VALIDATION',
+        'Falta selector: token, hash, prefijo de hash o label exacto',
+      )
+    const expectedRaw = params.get('ingress')
+    let expected: Ingress | null = null
+    if (expectedRaw !== null && expectedRaw !== '') {
+      if (!(INGRESSES as readonly string[]).includes(expectedRaw))
+        throw new AdminError(
+          'VALIDATION',
+          'El ingress esperado tiene que ser public o tailnet',
+        )
+      expected = parseIngress(expectedRaw)
+    }
+    let found
+    try {
+      found = tokens.inspect(selector)
+    } catch (err) {
+      throw new AdminError('VALIDATION', (err as Error).message)
+    }
+    if (!found)
+      throw new AdminError(
+        'NOT_FOUND',
+        'Ese token no está en el gateway (ni por hash, prefijo ni label)',
+      )
+    const problems: string[] = []
+    if (found.scopes.includes(ADMIN_SCOPE))
+      problems.push(
+        'Es un token admin del panel, no un token de agente de un producto',
+      )
+    if (found.revoked)
+      problems.push(
+        'El token está revocado en el gateway: el agente recibe UNAUTHENTICATED; hay que provisionar uno nuevo',
+      )
+    if (found.expiresAt !== null && found.expiresAt <= now())
+      problems.push('El token está vencido en el gateway')
+    if (expected !== null && found.ingress === null)
+      problems.push(
+        `El gateway no tiene ingress registrado para este token: reprovisionarlo con --ingress ${expected} (el mismo que pide el producto)`,
+      )
+    else if (expected !== null && found.ingress !== expected)
+      problems.push(
+        `Ingress distinto: el gateway registró "${found.ingress}" y se esperaba "${expected}" para la ruta por la que llega el producto; el producto responde UNAUTHENTICATED`,
+      )
+    return {
+      token: {
+        hash: short(found.hash),
+        label: found.label,
+        scopes: found.scopes,
+        expiresAt: found.expiresAt,
+        expired: found.expiresAt !== null && found.expiresAt <= now(),
+        revoked: found.revoked,
+        callsPerMinute: found.callsPerMinute,
+        bytesPerDay: found.bytesPerDay,
+        ingress: found.ingress,
+      },
+      expectedIngress: expected,
+      ok: problems.length === 0,
+      problems,
     }
   }
 
@@ -495,6 +711,14 @@ export function createAdmin(deps: AdminDeps) {
     '/admin/tokens/revoke': {
       method: 'POST',
       run: async (request) => revokeToken(await readBody(request)),
+    },
+    '/admin/tokens/limits': {
+      method: 'POST',
+      run: async (request) => setTokenLimits(await readBody(request)),
+    },
+    '/admin/tokens/check': {
+      method: 'GET',
+      run: (_, url) => checkToken(url.searchParams),
     },
     '/admin/runs': { method: 'GET', run: (_, url) => runs(url.searchParams) },
     '/admin/budgets': { method: 'GET', run: () => budgets() },
