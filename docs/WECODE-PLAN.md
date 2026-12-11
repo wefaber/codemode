@@ -53,7 +53,7 @@ Lo que falta:
 ## Fase 4 — Auth comercializable (12-16 h)
 
 - [ ] Paquete `auth`: extraer `tokens.ts` con storage enchufable (SQLite, Postgres, memoria); hoy depende de `bun:sqlite`.
-- [ ] OAuth 2.1 como resource server según la spec de auth de MCP: JWT por JWKS + audience, `/.well-known/oauth-protected-resource`, `WWW-Authenticate` con `resource_metadata`. Hoy `packages/mcp/src/handler.ts` responde `Bearer` pelado.
+- [~] OAuth 2.1 como resource server (fase A hecha en el gateway: pegar token, DCR, PKCE; falta JWT/JWKS) según la spec de auth de MCP: JWT por JWKS + audience, `/.well-known/oauth-protected-resource`, `WWW-Authenticate` con `resource_metadata`. Hoy `packages/mcp/src/handler.ts` responde `Bearer` pelado.
 - [ ] Broker de credenciales upstream: tokens por usuario del MCP/API envuelto, cifrados en reposo, inyectados por el host en `tools/call`. El sandbox nunca los ve (R9).
 - [ ] Multi-tenant: `Principal.ctx` por tenant y tenant en el audit row.
 - [ ] Subir `SUPPORTED_VERSIONS` (`packages/mcp/src/protocol.ts`, hoy hasta `2025-06-18`) a la última versión de la spec MCP.
