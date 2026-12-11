@@ -25,6 +25,8 @@ agent ──/mcp, /codemode/*──▶ gateway ──signed identity──▶ pr
 
 Each call `await codemode.todo.items.create({ ... })` becomes one `POST <product url>/codemode/execute` with the code `return await codemode.todo.items.create({...})` and a signed identity. The product validates the input and applies the scope again, so a product keeps working the same behind the gateway or directly.
 
+A product may instead publish a unix-socket URL (`http://unix:/run/wefaber/<app>.sock`): `execute` calls and the `/health`/`/ready` probes then go over that socket via Bun's fetch `unix` option, with no loopback TCP port. http(s) products are unchanged.
+
 - A product that is down, slow (over `WCM_PRODUCT_TIMEOUT_MS`) or answering 5xx → `PRODUCT_UNAVAILABLE`; the gateway and the other products keep serving.
 - A product that announces another major in `x-wcm-spec-version` than the catalog knows → `SPEC_MISMATCH` (R8).
 - A product that rejects the signed identity → `HOST_ERROR` to the agent, the cause only in the server log.

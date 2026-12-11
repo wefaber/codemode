@@ -23,6 +23,7 @@ import { createCallBudget } from './calls.ts'
 import { createCatalog } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
 import { buildHost, type ForwardDeps } from './forward.ts'
+import { createProductFetch } from './productFetch.ts'
 import { createTokenStore, type GatewayPrincipal } from './tokens.ts'
 
 export type GatewayDeps = {
@@ -121,12 +122,14 @@ export function createGateway(deps: GatewayDeps) {
     now,
   )
   const callBudget = createCallBudget(db, config.callsPerMinute, now)
+  // Injected fetch (tests) passes through untouched; the default translates unix-socket product URLs.
+  const productFetch = deps.fetch ?? createProductFetch()
   const admin = createAdmin({
     db,
     config,
     catalog,
     tokens,
-    fetch: deps.fetch ?? fetch,
+    fetch: productFetch,
     now,
     startedAt: now(),
     onError,
@@ -134,7 +137,7 @@ export function createGateway(deps: GatewayDeps) {
   const forward: ForwardDeps = {
     secret: config.secret,
     timeoutMs: config.productTimeoutMs,
-    fetch: deps.fetch ?? fetch,
+    fetch: productFetch,
     now,
     onError,
   }
