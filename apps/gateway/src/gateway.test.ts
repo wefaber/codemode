@@ -547,6 +547,22 @@ describe('gateway: catalog', () => {
     )
     expect(() => w.gw.catalog.publish(spec, 'not a url')).toThrow(/invalid url/)
   })
+
+  test('accepts a unix-socket product URL; rejects malformed unix forms', () => {
+    const w = world()
+    const spec = buildSpec(noteRegistry as Registry<never>)
+    const accepted = w.gw.catalog.publish(
+      spec,
+      'http://unix:/run/wefaber/mail.sock',
+    )
+    expect(accepted.url).toBe('http://unix:/run/wefaber/mail.sock')
+    for (const bad of [
+      'http://unix:relative.sock',
+      'http://unix:/run/x',
+      'http://unix:/run/x.sock:123',
+    ])
+      expect(() => w.gw.catalog.publish(spec, bad)).toThrow()
+  })
 })
 
 describe('gateway: tokens', () => {
