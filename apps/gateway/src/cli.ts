@@ -108,9 +108,11 @@ const ingressOpt = (
 }
 
 /** The ingress a catalog URL implies: the gateway reaches the product at that URL, so a tailnet-only host
- * (a `*.ts.net` name or a CGNAT address) means the request arrives over the tailnet; anything else is public. */
+ * (a `*.ts.net` name or a CGNAT address) means the request arrives over the tailnet; anything else is public,
+ * including a `unix` host (a local socket product, reached over the socket, never the network). */
 function ingressForUrl(url: string): Ingress {
   const host = new URL(url).hostname.toLowerCase()
+  if (host === 'unix') return 'public'
   if (host.endsWith('.ts.net')) return 'tailnet'
   const cgnat = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
   return cgnat ? 'tailnet' : 'public'
