@@ -203,6 +203,21 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     return hash
   }
 
+  const principalOf = (hash: string): GatewayPrincipal | null => {
+    const row = find.get(hash)
+    if (!row || row.revoked === 1 || row.scopes === ADMIN_SCOPE) return null
+    if (row.expires_at !== null && row.expires_at <= now()) return null
+    return {
+      tokenId: row.token_hash,
+      scopes: row.scopes.split(','),
+      ctx: null,
+      label: row.label,
+      callsPerMinute: row.calls_per_minute,
+      bytesPerDay: row.bytes_per_day,
+      ingress: row.ingress === null ? null : parseIngress(row.ingress),
+    }
+  }
+
   /** The single row whose hash starts with `prefix` (6+ chars), for the mutations keyed by the short hash. */
   const byPrefix = (prefix: string): Row => {
     const matches = list.all().filter((r) => r.token_hash.startsWith(prefix))
@@ -308,20 +323,13 @@ export function createTokenStore(db: Database, now: () => number = Date.now) {
     /** The caller behind `Authorization: Bearer <token>` (or the bare token), or `null` when it is missing, unknown, revoked or expired. */
     authenticate(request: Request): GatewayPrincipal | null {
       const token = bearer(request)
-      if (!token) return null
-      const row = find.get(sha256Hex(token))
-      if (!row || row.revoked === 1 || row.scopes === ADMIN_SCOPE) return null
-      if (row.expires_at !== null && row.expires_at <= now()) return null
-      return {
-        tokenId: row.token_hash,
-        scopes: row.scopes.split(','),
-        ctx: null,
-        label: row.label,
-        callsPerMinute: row.calls_per_minute,
-        bytesPerDay: row.bytes_per_day,
-        ingress: row.ingress === null ? null : parseIngress(row.ingress),
-      }
+      return token ? principalOf(sha256Hex(token)) : null
     },
+    /**
+     * The agent behind a stored token hash, or `null` when it is unknown, revoked, expired or an admin token. OAuth
+     * grants (`oauth.ts`) resolve to their parent token this way on every request, so revoking the parent revokes them.
+     */
+    principal: principalOf,
     /** The admin behind `Authorization: Bearer wcm_admin_…`, or `null`. Agent tokens never pass, whatever their scopes. */
     authenticateAdmin(
       request: Request,

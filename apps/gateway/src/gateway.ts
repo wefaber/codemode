@@ -23,7 +23,12 @@ import { createCallBudget } from './calls.ts'
 import { createCatalog } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
 import { buildHost, type ForwardDeps } from './forward.ts'
-import { createTokenStore, type GatewayPrincipal } from './tokens.ts'
+import { createOAuth, DEFAULT_REDIRECTS } from './oauth.ts'
+import {
+  createTokenStore,
+  parseAuthorization,
+  type GatewayPrincipal,
+} from './tokens.ts'
 
 export type GatewayDeps = {
   db: Database
@@ -116,6 +121,17 @@ export function createGateway(deps: GatewayDeps) {
     ((err: unknown, where: string) => console.error('[gateway]', where, err))
   const catalog = createCatalog(db, now)
   const tokens = createTokenStore(db, now)
+  const oauth = config.publicUrl
+    ? createOAuth({
+        db,
+        config: {
+          publicUrl: config.publicUrl,
+          redirects: [...DEFAULT_REDIRECTS, ...(config.oauthRedirects ?? [])],
+        },
+        principal: tokens.principal,
+        now,
+      })
+    : null
   const limiter = createLimiter(
     { maxWorkers: 4, perMinute: config.perMinute },
     now,
@@ -279,11 +295,17 @@ export function createGateway(deps: GatewayDeps) {
   }
 
   const authenticate = (request: Request) => {
-    const principal = tokens.authenticate(request)
+    const principal =
+      tokens.authenticate(request) ??
+      oauth?.authenticate(
+        parseAuthorization(request.headers.get('authorization')),
+      ) ??
+      null
     return (
       principal ??
       error('UNAUTHENTICATED', 'A valid token is required', {
-        'www-authenticate': 'Bearer',
+        // RFC 9728: tells OAuth clients (claude.ai connectors) where to sign in.
+        'www-authenticate': oauth?.challenge ?? 'Bearer',
       })
     )
   }
@@ -357,6 +379,10 @@ export function createGateway(deps: GatewayDeps) {
         onError(err, 'ready')
         return Response.json({ ok: false }, { status: 503 })
       }
+    }
+    if (oauth) {
+      const answer = await oauth.handle(request)
+      if (answer) return answer
     }
     if (pathname === '/catalog') {
       if (request.method !== 'GET')

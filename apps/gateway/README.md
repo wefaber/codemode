@@ -16,6 +16,7 @@ agent ──/mcp, /codemode/*──▶ gateway ──signed identity──▶ pr
 | `POST /mcp`                                       | Bearer | Streamable HTTP MCP, exactly `search` and `execute` (R2)                                                                     |
 | `POST /codemode/search`, `POST /codemode/execute` | Bearer | Plain HTTP, `{ "code": "..." }` → [SPEC §6](../../docs/SPEC.md) response, plus `x-wcm-run-id`                                |
 | `GET /catalog`                                    | Bearer | Products and operation counts the token can use. Product URLs never leave the gateway                                        |
+| `/.well-known/oauth-*`, `/oauth/*`                | none   | OAuth 2.1 front door for connectors with sign-in (claude.ai). Only when `WCM_PUBLIC_URL` is set. See _OAuth_ below           |
 | `GET /health`, `GET /ready`                       | none   | `{"ok":true}`; ready also checks the database                                                                                |
 | `/admin/*`                                        | Admin  | JSON for the panel ([D6](../../docs/DECISIONS.md), [docs/PANEL.md](../../docs/PANEL.md)). Local only: 404 from anywhere else |
 
@@ -37,17 +38,42 @@ Each call `await codemode.todo.items.create({ ... })` becomes one `POST <product
 
 ## Configuration
 
-| Variable                 | Default             |                                                                                     |
-| ------------------------ | ------------------- | ----------------------------------------------------------------------------------- |
-| `WCM_GATEWAY_SECRET`     | required, 32+ chars | HMAC key shared with the products. Lives in `~/deploy/env/`, never in the repo      |
-| `WCM_GATEWAY_DB`         | `./gateway.sqlite`  | SQLite file (`/srv/codemode/data/gateway.sqlite` on the VPS)                        |
-| `PORT`                   | `4171`              | Listens on `127.0.0.1` only; Nginx proxies                                          |
-| `WCM_RUN_TIMEOUT_MS`     | `15000`             | Whole run, including the product calls inside it (a product run alone may take 5 s) |
-| `WCM_PRODUCT_TIMEOUT_MS` | `10000`             | One call to a product                                                               |
-| `WCM_RUNS_PER_MINUTE`    | `60`                | Runs per token, in memory                                                           |
-| `WCM_CALLS_PER_MINUTE`   | `600`               | Calls to products per token, across its runs, in SQLite; over it, `RATE_LIMITED`    |
-| `WCM_MAX_BYTES_PER_DAY`  | `10485760`          | Result bytes per token per day; over it, `RATE_LIMITED`                             |
-| `WCM_ADMIN_SOCKET`       | unset               | Unix socket that serves only `/admin/*` for the panel (D6)                          |
+| Variable                 | Default             |                                                                                       |
+| ------------------------ | ------------------- | ------------------------------------------------------------------------------------- |
+| `WCM_GATEWAY_SECRET`     | required, 32+ chars | HMAC key shared with the products. Lives in `~/deploy/env/`, never in the repo        |
+| `WCM_GATEWAY_DB`         | `./gateway.sqlite`  | SQLite file (`/srv/codemode/data/gateway.sqlite` on the VPS)                          |
+| `PORT`                   | `4171`              | Listens on `127.0.0.1` only; Nginx proxies                                            |
+| `WCM_RUN_TIMEOUT_MS`     | `15000`             | Whole run, including the product calls inside it (a product run alone may take 5 s)   |
+| `WCM_PRODUCT_TIMEOUT_MS` | `10000`             | One call to a product                                                                 |
+| `WCM_RUNS_PER_MINUTE`    | `60`                | Runs per token, in memory                                                             |
+| `WCM_CALLS_PER_MINUTE`   | `600`               | Calls to products per token, across its runs, in SQLite; over it, `RATE_LIMITED`      |
+| `WCM_MAX_BYTES_PER_DAY`  | `10485760`          | Result bytes per token per day; over it, `RATE_LIMITED`                               |
+| `WCM_PUBLIC_URL`         | unset               | Public origin (`https://mcp.wefaber.net`). Turns on the OAuth front door              |
+| `WCM_OAUTH_REDIRECTS`    | unset               | Extra exact redirect URIs, comma separated, besides the Claude callbacks and loopback |
+| `WCM_ADMIN_SOCKET`       | unset               | Unix socket that serves only `/admin/*` for the panel (D6)                            |
+
+## OAuth (connectors with sign-in)
+
+claude.ai, Claude Desktop and mobile reserve the `Authorization` header for their own OAuth flow, so a fixed bearer
+token cannot be configured there. With `WCM_PUBLIC_URL` set, the gateway is also an OAuth 2.1 authorization server
+for its own `/mcp`, the same model as wegraph's ADR 0006 phase A:
+
+1. Add `https://mcp.wefaber.net/mcp` as a custom connector, with no client id or secret.
+2. `/mcp` answers 401 with `WWW-Authenticate: Bearer resource_metadata=…`; the client reads
+   `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` and registers itself
+   (`/oauth/register`, RFC 7591, public client).
+3. `/oauth/authorize` shows one form: paste an existing gateway token (`token create` / `token provision`) once.
+4. Every OAuth token from that grant **acts as that parent token**: same hash, scopes, budgets and product pairs, so
+   products see nothing new. Revoking the parent revokes every grant on the next request.
+
+Details: PKCE S256 only; codes live 60 s and are single use; access tokens 1 h; refresh tokens 30 days, rotated on
+every use; codes and tokens are stored as sha256 only (tables `oauth_clients`, `oauth_codes`, `oauth_grants`).
+Redirects are allowlisted: `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`,
+loopback `http://localhost|127.0.0.1:<any port>/callback` (Claude Code) and `WCM_OAUTH_REDIRECTS`. Failed pastes are
+rate limited in memory (20 per 10 minutes, global, no address kept). Bearer tokens keep working unchanged.
+
+Give the connector a token of its own (`token create --label claude-connector --scopes …`), so revoking it cuts only
+Claude.
 
 ## Admin (on the host that holds the database)
 
