@@ -1,0 +1,23 @@
+[Unit]
+Description=WeFaber Code Mode gateway backup (manifest + consistent SQLite copy, #18)
+Documentation=https://github.com/wefaber/codemode/tree/main/apps/gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hermes
+# Optional: operator-owned env (no secrets needed here). Set WCM_BACKUP_DIR to the local staging
+# directory the off-box copy reads from, WCM_GATEWAY_DB if the DB is not at the default path, and
+# WCM_BACKUP_KEEP_DAYS to change local retention. The '-' makes a missing file fine.
+EnvironmentFile=-/home/hermes/deploy/env/codemode-gateway-backup.env
+# Runs from the LIVE release symlink, so a backup always uses the currently deployed CLI.
+ExecStart=/bin/bash /srv/codemode/current/apps/gateway/deploy/backup-gateway.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+# writable: the live DB directory (VACUUM INTO reads it; WAL sidecars live there) and the default
+# backup staging dir under it. If WCM_BACKUP_DIR points outside /srv/codemode/data, add that path
+# here — ProtectSystem=strict makes the rest of the filesystem read-only.
+ReadWritePaths=/srv/codemode/data

@@ -132,6 +132,39 @@ describe('panel API over the gateway admin', () => {
       expect(r.text).not.toContain(w.admin.token)
   })
 
+  test('per-token limits: create with caps, list them, change and clear them (#30)', async () => {
+    const w = world()
+    await w.gql(
+      'mutation($l:String!,$s:[String!]!,$c:Int,$b:Float){ createToken(label:$l, scopes:$s, callsPerMinute:$c, bytesPerDay:$b){ hash } }',
+      { l: 'capped', s: ['todo:read'], c: 4, b: 2048 },
+    )
+    const list = await w.gql(
+      '{ tokens { hash label callsPerMinute bytesPerDay ingress } }',
+    )
+    expect(list.body.data!.tokens[0]).toMatchObject({
+      label: 'capped',
+      callsPerMinute: 4,
+      bytesPerDay: 2048,
+      ingress: null,
+    })
+    const hash = list.body.data!.tokens[0].hash as string
+    const changed = await w.gql(
+      'mutation($p:String!,$c:Int,$b:Float){ setTokenLimits(prefix:$p, callsPerMinute:$c, bytesPerDay:$b){ hash label callsPerMinute bytesPerDay } }',
+      { p: hash, c: 9, b: null },
+    )
+    expect(changed.body.data!.setTokenLimits).toEqual({
+      hash,
+      label: 'capped',
+      callsPerMinute: 9,
+      bytesPerDay: null,
+    })
+    const after = await w.gql('{ tokens { callsPerMinute bytesPerDay } }')
+    expect(after.body.data!.tokens[0]).toEqual({
+      callsPerMinute: 9,
+      bytesPerDay: null,
+    })
+  })
+
   test('gateway refusals keep their code', async () => {
     const w = world()
     const spec = buildSpec(todoRegistry as Registry<never>)

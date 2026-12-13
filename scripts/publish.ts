@@ -54,7 +54,7 @@ const run = async (cmd: string[], cwd: string, inherit = false) => {
 let failed = false
 const needsBootstrap: string[] = []
 // Dependency order: core first, then what depends on it.
-const order = ['core', 'sandbox-quickjs', 'mcp', 'cli']
+const order = ['core', 'sandbox-quickjs', 'sandbox-quickjs-wasm', 'mcp', 'cli']
 dirs.sort(
   (a, b) =>
     order.indexOf(a.split(/[\\/]/).at(-1)!) -

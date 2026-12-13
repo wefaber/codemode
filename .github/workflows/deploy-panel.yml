@@ -1,0 +1,38 @@
+name: Deploy panel
+
+# Ships apps/panel (gateway.wefaber.net) to the VPS and switches traffic blue/green on unix sockets.
+# Same split as deploy-gateway.yml: runs on a push to main (merged code), never on a pull request.
+#
+# Host shape (provisioned once, see apps/panel/deploy/README.md):
+#   ~/deploy/env/codemode-panel.env   WCM_ADMIN_TOKEN, CF_ACCESS_*, WCM_ADMIN_URL (600)
+#   /etc/nginx/sites-enabled/gateway.wefaber.net   proxy_pass to the live slot's socket
+#   hermes in the www-data group (the socket is 0660 root:www-data)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/panel/**'
+      - 'packages/**'
+      - '.github/workflows/deploy-panel.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-codemode-panel
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: [self-hosted, vps-wefaber]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy (blue/green)
+        env:
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+        run: bash "$GITHUB_WORKSPACE/apps/panel/deploy/deploy-panel.sh"

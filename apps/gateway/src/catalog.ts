@@ -11,7 +11,10 @@ export type ProductEntry = {
   /** Major the gateway knows (SPEC R8). A product on another major is refused until the catalog accepts it. */
   major: number
   version: string
-  /** Base URL of the product; `/codemode/execute` hangs off it. Never shown to agents. */
+  /**
+   * Base URL of the product; `/codemode/execute` hangs off it. Never shown to agents. May be a unix-socket URL
+   * (`http://unix:/run/wefaber/<app>.sock`), called over the socket via Bun's fetch `unix` option.
+   */
   url: string
   spec: Spec
 }
@@ -119,8 +122,23 @@ export function createCatalog(db: Database, now: () => number = Date.now) {
       } catch {
         throw new Error(`invalid url "${url}"`)
       }
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
-        throw new Error('url must be http(s)')
+      const unixSocket =
+        parsed.protocol === 'http:' &&
+        parsed.hostname === 'unix' &&
+        parsed.username === '' &&
+        parsed.password === '' &&
+        parsed.port === '' &&
+        parsed.search === '' &&
+        parsed.hash === '' &&
+        parsed.pathname.startsWith('/') &&
+        parsed.pathname.endsWith('.sock') &&
+        !parsed.pathname.includes(':')
+      const httpUrl =
+        parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      // A `unix` host only ever means the socket form above; anything else on that host is rejected, not
+      // silently kept as a plain http URL.
+      if (!httpUrl || (parsed.hostname === 'unix' && !unixSocket))
+        throw new Error('url must be http(s) or http://unix:/<socket>.sock')
       const major = majorOf(spec.version)!
       const known = one.get(spec.product)
       if (known && known.major !== major && !opts.acceptMajor)

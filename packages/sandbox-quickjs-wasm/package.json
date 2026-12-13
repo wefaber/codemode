@@ -1,0 +1,25 @@
+{
+  "name": "@wefaber/codemode-sandbox-quickjs-wasm",
+  "version": "0.4.0",
+  "description": "WeFaber Code Mode sandbox adapter: QuickJS (wasm) in-process, no Worker (Cloudflare Workers)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wefaber/codemode.git",
+    "directory": "packages/sandbox-quickjs-wasm"
+  },
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "dependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@wefaber/codemode": "workspace:*",
+    "quickjs-emscripten": "^0.32.0"
+  }
+}

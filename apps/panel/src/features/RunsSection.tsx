@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Scissors } from 'lucide-react'
+import { ChevronRight, Scissors } from 'lucide-react'
 import { useState } from 'react'
 import { Tile } from '@wefaber/ui'
 import {
@@ -18,6 +18,7 @@ import {
   RUNS_QUERY,
   TOKENS_QUERY,
   type Product,
+  type Run,
   type RunsData,
   type Token,
 } from './queries.ts'
@@ -33,6 +34,7 @@ export function RunsSection() {
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
   const [hours, setHours] = useState(24)
+  const [openRun, setOpenRun] = useState<string | null>(null)
   const products = useQuery({
     queryKey: ['products'],
     queryFn: () => gql<{ products: Product[] }>(PRODUCTS_QUERY),
@@ -204,102 +206,213 @@ export function RunsSection() {
                   : 'No hubo runs en esta ventana. Cuando un agente use search o execute, aparece acá con su duración y sus bytes.'}
               </Empty>
             ) : (
-              <div className="-mx-1 overflow-x-auto px-1">
-                <table className="w-full min-w-[60rem] text-left text-body">
-                  <thead className="text-meta text-muted">
-                    <tr>
-                      <th className="py-1.5 pr-3 font-medium">Hora</th>
-                      <th className="py-1.5 pr-3 font-medium">Producto</th>
-                      <th className="py-1.5 pr-3 font-medium">Token</th>
-                      <th className="py-1.5 pr-3 font-medium">Operación</th>
-                      <th className="py-1.5 pr-3 text-right font-medium">
-                        Duración
-                      </th>
-                      <th className="py-1.5 pr-3 text-right font-medium">
-                        Bytes
-                      </th>
-                      <th className="py-1.5 font-medium">Resultado</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {data!.runs.map((r) => (
-                      <tr key={r.runId} className="align-top">
-                        <td
-                          className="tabular py-2 pr-3 whitespace-nowrap"
-                          title={dateTime(r.createdAt)}
+              <>
+                <ul className="flex flex-col gap-2 sm:hidden">
+                  {data!.runs.map((r) => {
+                    const open = openRun === r.runId
+                    const op =
+                      r.kind === 'search' ? 'search' : (r.ops[0] ?? 'execute')
+                    return (
+                      <li
+                        key={r.runId}
+                        className="rounded-card bg-surface-2 p-3"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-controls={`run-detalle-${r.runId}`}
+                          onClick={() => setOpenRun(open ? null : r.runId)}
+                          className="flex w-full min-w-0 items-start gap-3 text-left"
                         >
-                          {hours > 24
-                            ? dateTime(r.createdAt)
-                            : time(r.createdAt)}
-                        </td>
-                        <td className="py-2 pr-3">
-                          {r.products.length ? (
-                            r.products.join(', ')
-                          ) : (
-                            <span className="text-muted">—</span>
-                          )}
-                        </td>
-                        <td className="py-2 pr-3">
-                          <div className="flex flex-col">
-                            <span className="max-w-40 truncate">
-                              {r.token.label ?? 'Desconocido'}
+                          <span className="flex min-w-0 flex-1 flex-col gap-1">
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span
+                                className="tabular font-medium"
+                                title={dateTime(r.createdAt)}
+                              >
+                                {hours > 24
+                                  ? dateTime(r.createdAt)
+                                  : time(r.createdAt)}
+                              </span>
+                              <span className="min-w-0 font-mono text-meta break-all">
+                                {op}
+                              </span>
+                              <RunResult run={r} />
                             </span>
-                            <Mono className="text-muted">{r.token.hash}</Mono>
-                          </div>
-                        </td>
-                        <td className="py-2 pr-3">
-                          <div className="flex flex-col gap-0.5">
-                            <Mono>
-                              {r.kind === 'search'
-                                ? 'search'
-                                : (r.ops[0] ?? 'execute')}
-                            </Mono>
-                            {r.ops.length > 1 && (
+                            <span className="text-body">
+                              {r.products.length ? (
+                                r.products.join(', ')
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </span>
+                            <span className="tabular text-meta text-muted">
+                              {count(r.ops.length)} ops · {ms(r.ms)} ·{' '}
+                              {bytes(r.resultBytes)}
+                            </span>
+                          </span>
+                          <ChevronRight
+                            size={16}
+                            aria-hidden
+                            className={`mt-0.5 shrink-0 text-muted transition-transform duration-(--dur-fast) ${open ? 'rotate-90' : ''}`}
+                          />
+                        </button>
+                        {open && (
+                          <div
+                            id={`run-detalle-${r.runId}`}
+                            className="mt-3 flex flex-col gap-2 border-t border-border pt-3"
+                          >
+                            <div className="flex flex-col text-meta">
+                              <span className="text-muted">Hora</span>
                               <span
-                                className="text-meta text-muted"
-                                title={r.ops.join('\n')}
+                                className="tabular text-body"
+                                title={dateTime(r.createdAt)}
                               >
-                                y {r.ops.length - 1} llamada
-                                {r.ops.length > 2 ? 's' : ''} más
+                                {dateTime(r.createdAt)}
                               </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="tabular py-2 pr-3 text-right whitespace-nowrap">
-                          {ms(r.ms)}
-                        </td>
-                        <td className="tabular py-2 pr-3 text-right whitespace-nowrap">
-                          {bytes(r.resultBytes)}
-                        </td>
-                        <td className="py-2">
-                          <div className="flex flex-wrap gap-1">
-                            {r.errorCode ? (
-                              <Status tone="bad">
-                                <span className="font-mono">{r.errorCode}</span>
-                              </Status>
-                            ) : (
-                              <Status tone="ok">Ok</Status>
-                            )}
-                            {r.truncated && (
-                              <span
-                                className="inline-flex h-6 items-center gap-1 rounded-full bg-warning/10 px-2 text-meta text-warning"
-                                title="El resultado pasó el límite y se recortó"
-                              >
-                                <Scissors size={12} aria-hidden />
-                                Truncado
+                            </div>
+                            <div className="flex flex-col text-meta">
+                              <span className="text-muted">Token</span>
+                              <span className="text-body">
+                                {r.token.label ?? 'Desconocido'}{' '}
+                                <Mono className="text-muted">
+                                  {r.token.hash}
+                                </Mono>
                               </span>
-                            )}
+                            </div>
+                            <div className="flex flex-col text-meta">
+                              <span className="text-muted">Operaciones</span>
+                              {r.ops.length ? (
+                                <ul className="flex flex-col">
+                                  {r.ops.map((opId, i) => (
+                                    <li
+                                      key={`${opId}-${i}`}
+                                      className="font-mono text-body break-all"
+                                    >
+                                      {opId}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <span className="text-body text-muted">—</span>
+                              )}
+                            </div>
+                            <div className="flex flex-col text-meta">
+                              <span className="text-muted">Run</span>
+                              <span className="font-mono text-body break-all">
+                                {r.runId}
+                              </span>
+                            </div>
                           </div>
-                        </td>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+                <div className="-mx-1 hidden overflow-x-auto px-1 sm:block">
+                  <table className="w-full min-w-[60rem] text-left text-body">
+                    <thead className="text-meta text-muted">
+                      <tr>
+                        <th className="py-1.5 pr-3 font-medium">Hora</th>
+                        <th className="py-1.5 pr-3 font-medium">Producto</th>
+                        <th className="py-1.5 pr-3 font-medium">Token</th>
+                        <th className="py-1.5 pr-3 font-medium">Operación</th>
+                        <th className="py-1.5 pr-3 text-right font-medium">
+                          Duración
+                        </th>
+                        <th className="py-1.5 pr-3 text-right font-medium">
+                          Bytes
+                        </th>
+                        <th className="py-1.5 font-medium">Resultado</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {data!.runs.map((r) => (
+                        <tr key={r.runId} className="align-top">
+                          <td
+                            className="tabular py-2 pr-3 whitespace-nowrap"
+                            title={dateTime(r.createdAt)}
+                          >
+                            {hours > 24
+                              ? dateTime(r.createdAt)
+                              : time(r.createdAt)}
+                          </td>
+                          <td className="py-2 pr-3">
+                            {r.products.length ? (
+                              r.products.join(', ')
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
+                          </td>
+                          <td className="py-2 pr-3">
+                            <div className="flex flex-col">
+                              <span className="max-w-40 truncate">
+                                {r.token.label ?? 'Desconocido'}
+                              </span>
+                              <Mono className="text-muted">{r.token.hash}</Mono>
+                            </div>
+                          </td>
+                          <td className="py-2 pr-3">
+                            <div className="flex flex-col gap-0.5">
+                              <Mono>
+                                {r.kind === 'search'
+                                  ? 'search'
+                                  : (r.ops[0] ?? 'execute')}
+                              </Mono>
+                              {r.ops.length > 1 && (
+                                <span
+                                  className="text-meta text-muted"
+                                  title={r.ops.join('\n')}
+                                >
+                                  y {r.ops.length - 1} llamada
+                                  {r.ops.length > 2 ? 's' : ''} más
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="tabular py-2 pr-3 text-right whitespace-nowrap">
+                            {ms(r.ms)}
+                          </td>
+                          <td className="tabular py-2 pr-3 text-right whitespace-nowrap">
+                            {bytes(r.resultBytes)}
+                          </td>
+                          <td className="py-2">
+                            <RunResult run={r} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Tile>
         </>
       )}
     </div>
+  )
+}
+
+/** Resultado de un run: código de error o «Ok», más el aviso de truncado. */
+function RunResult({ run }: { run: Run }) {
+  return (
+    <span className="flex flex-wrap gap-1">
+      {run.errorCode ? (
+        <Status tone="bad">
+          <span className="font-mono">{run.errorCode}</span>
+        </Status>
+      ) : (
+        <Status tone="ok">Ok</Status>
+      )}
+      {run.truncated && (
+        <span
+          className="inline-flex h-6 items-center gap-1 rounded-full bg-warning/10 px-2 text-meta text-warning"
+          title="El resultado pasó el límite y se recortó"
+        >
+          <Scissors size={12} aria-hidden />
+          Truncado
+        </span>
+      )}
+    </span>
   )
 }

@@ -174,13 +174,16 @@ export function createRegistry<Ctx>(def: {
     call,
     host(scopes, ctx, hooks = {}) {
       const api: HostApi = {}
-      for (const op of visible(scopes)) {
+      // Every op gets a function, in or out of scope: one outside the token's scopes throws FORBIDDEN (R5) instead of
+      // being "not a function" (CODE_ERROR). `search` still lists only `visible(scopes)`.
+      for (const op of def.ops) {
         const path = op.id.split('.')
         let bucket = api
         for (const part of path.slice(0, -1))
           bucket = (bucket[part] ??= {}) as HostApi
+        const inScope = allows(scopes, op.scope)
         bucket[path.at(-1)!] = async (...args: unknown[]) => {
-          hooks.onCall?.(op.id)
+          if (inScope) hooks.onCall?.(op.id)
           try {
             return await call(scopes, ctx, op.id, args[0])
           } catch (err) {
