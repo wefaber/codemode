@@ -3,8 +3,11 @@ import type { Database } from 'bun:sqlite'
 const WINDOW_MS = 60_000
 
 export type CallBudget = {
-  /** Counts one call to a product against the token's current minute. `false` when the minute is already used up. */
-  take(tokenHash: string): boolean
+  /**
+   * Counts one call to a product against the token's current minute. `false` when the minute is already used up.
+   * `limit` overrides the budget's default for this call (the token's own cap, #30); omitted means the default.
+   */
+  take(tokenHash: string, limit?: number): boolean
 }
 
 /**
@@ -26,14 +29,14 @@ export function createCallBudget(
   const prune = db.prepare('DELETE FROM call_usage WHERE minute < ?')
   let pruned = -1
   return {
-    take(tokenHash) {
+    take(tokenHash, limit = perMinute) {
       const minute = Math.floor(now() / WINDOW_MS)
       // Old windows are dead weight: clear them once per minute, not per call.
       if (pruned !== minute) {
         prune.run(minute)
         pruned = minute
       }
-      return take.get(tokenHash, minute, perMinute) !== null
+      return take.get(tokenHash, minute, limit) !== null
     },
   }
 }

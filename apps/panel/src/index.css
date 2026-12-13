@@ -1,0 +1,30 @@
+@import 'tailwindcss';
+@import '@wefaber/tokens/theme.css';
+@import '@wefaber/tokens/themes/forest.css';
+@source '../node_modules/@wefaber/ui';
+@source '../../../node_modules/@wefaber/ui';
+
+@import '@fontsource-variable/geist/index.css';
+@import '@fontsource-variable/geist-mono/index.css';
+@import '@fontsource-variable/archivo/index.css';
+
+body {
+  margin: 0;
+  min-height: 100svh;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

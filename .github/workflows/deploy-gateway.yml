@@ -23,10 +23,9 @@ name: Deploy gateway
 # /health AND /ready with 200, and the slot that was live until a second ago keeps
 # running, so rollback is repointing both back — no downtime, no restart.
 #
-# Nginx is not in the path yet: mcp.wefaber.net still answers from the wegraph
-# Worker (docs/DECISIONS.md D1). Until /etc/nginx/sites-enabled/mcp.wefaber.net
-# exists, this workflow deploys and switches the symlink but touches no vhost and
-# skips the public check.
+# Nginx: /etc/nginx/sites-enabled/mcp.wefaber.net is enabled, so every switch also
+# rewrites the upstream, reloads nginx and checks https://mcp.wefaber.net/health.
+# Only the live slot is enabled in systemd, so a host reboot brings it back.
 
 on:
   push:

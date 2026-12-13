@@ -18,11 +18,18 @@ import {
   type RpcRequest,
   type ToolInfo,
 } from '@wefaber/codemode-mcp'
+import { createAdmin, UNIX_PEER } from './admin.ts'
 import { createCallBudget } from './calls.ts'
 import { createCatalog } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
 import { buildHost, type ForwardDeps } from './forward.ts'
-import { createTokenStore, type GatewayPrincipal } from './tokens.ts'
+import { createOAuth, DEFAULT_REDIRECTS } from './oauth.ts'
+import { createProductFetch } from './productFetch.ts'
+import {
+  createTokenStore,
+  parseAuthorization,
+  type GatewayPrincipal,
+} from './tokens.ts'
 
 export type GatewayDeps = {
   db: Database
@@ -115,15 +122,38 @@ export function createGateway(deps: GatewayDeps) {
     ((err: unknown, where: string) => console.error('[gateway]', where, err))
   const catalog = createCatalog(db, now)
   const tokens = createTokenStore(db, now)
+  const oauth = config.publicUrl
+    ? createOAuth({
+        db,
+        config: {
+          publicUrl: config.publicUrl,
+          redirects: [...DEFAULT_REDIRECTS, ...(config.oauthRedirects ?? [])],
+        },
+        principal: tokens.principal,
+        now,
+      })
+    : null
   const limiter = createLimiter(
     { maxWorkers: 4, perMinute: config.perMinute },
     now,
   )
   const callBudget = createCallBudget(db, config.callsPerMinute, now)
+  // Injected fetch (tests) passes through untouched; the default translates unix-socket product URLs.
+  const productFetch = deps.fetch ?? createProductFetch()
+  const admin = createAdmin({
+    db,
+    config,
+    catalog,
+    tokens,
+    fetch: productFetch,
+    now,
+    startedAt: now(),
+    onError,
+  })
   const forward: ForwardDeps = {
     secret: config.secret,
     timeoutMs: config.productTimeoutMs,
-    fetch: deps.fetch ?? fetch,
+    fetch: productFetch,
     now,
     onError,
   }
@@ -183,12 +213,15 @@ export function createGateway(deps: GatewayDeps) {
         ),
         runId,
       }
+    // Per-token caps win over the global env limits when set (#30); `null` means "use the global".
+    const bytesLimit = principal.bytesPerDay ?? config.maxBytesPerDay
+    const callsLimit = principal.callsPerMinute ?? config.callsPerMinute
     const used = usedToday.get(principal.tokenId, day())?.bytes ?? 0
-    if (used >= config.maxBytesPerDay)
+    if (used >= bytesLimit)
       return {
         outcome: rejected(
           'RATE_LIMITED',
-          'The daily result budget of this token is exhausted',
+          `The daily result budget of this token is exhausted (${bytesLimit} bytes/day)`,
         ),
         runId,
       }
@@ -226,10 +259,10 @@ export function createGateway(deps: GatewayDeps) {
             {
               onCall: (id, product) => {
                 // Before anything else: a refused call is not in `ops` and never reaches the product.
-                if (!callBudget.take(principal.tokenId))
+                if (!callBudget.take(principal.tokenId, callsLimit))
                   throw new OpError(
                     'RATE_LIMITED',
-                    `This token reached ${config.callsPerMinute} product calls per minute; ` +
+                    `This token reached ${callsLimit} product calls per minute; ` +
                       'retry in the next minute, or make fewer calls (filter inside the code, return only what you need)',
                   )
                 ops.push(id)
@@ -265,11 +298,17 @@ export function createGateway(deps: GatewayDeps) {
   }
 
   const authenticate = (request: Request) => {
-    const principal = tokens.authenticate(request)
+    const principal =
+      tokens.authenticate(request) ??
+      oauth?.authenticate(
+        parseAuthorization(request.headers.get('authorization')),
+      ) ??
+      null
     return (
       principal ??
       error('UNAUTHENTICATED', 'A valid token is required', {
-        'www-authenticate': 'Bearer',
+        // RFC 9728: tells OAuth clients (claude.ai connectors) where to sign in.
+        'www-authenticate': oauth?.challenge ?? 'Bearer',
       })
     )
   }
@@ -327,7 +366,11 @@ export function createGateway(deps: GatewayDeps) {
     return reply ? Response.json(reply) : new Response(null, { status: 202 })
   }
 
-  const handler = async (request: Request): Promise<Response> => {
+  /** `peer` is the socket address (`server.requestIP`); without it `/admin` answers 404, as from outside. */
+  const handler = async (
+    request: Request,
+    peer?: string,
+  ): Promise<Response> => {
     const { pathname } = new URL(request.url)
     if (pathname === '/health' && request.method === 'GET')
       return Response.json({ ok: true })
@@ -339,6 +382,10 @@ export function createGateway(deps: GatewayDeps) {
         onError(err, 'ready')
         return Response.json({ ok: false }, { status: 503 })
       }
+    }
+    if (oauth) {
+      const answer = await oauth.handle(request)
+      if (answer) return answer
     }
     if (pathname === '/catalog') {
       if (request.method !== 'GET')
@@ -375,10 +422,17 @@ export function createGateway(deps: GatewayDeps) {
         return new Response(null, { status: 405, headers: { allow: 'POST' } })
       return direct(request, tool)
     }
-    return new Response(null, { status: 404 })
+    return (
+      (await admin.handle(request, peer)) ?? new Response(null, { status: 404 })
+    )
   }
 
-  return { handler, catalog, tokens }
+  /** The admin unix socket serves `/admin/*` and nothing else: agents never reach the gateway through it. */
+  const adminHandler = async (request: Request): Promise<Response> =>
+    (await admin.handle(request, UNIX_PEER)) ??
+    new Response(null, { status: 404 })
+
+  return { handler, adminHandler, catalog, tokens }
 }
 
 export type Gateway = ReturnType<typeof createGateway>

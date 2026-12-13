@@ -1,0 +1,32 @@
+# Code Mode panel (gateway.wefaber.net), one instance per slot: codemode-panel@blue, codemode-panel@green.
+# Proposed with apps/panel (D6), not installed on the host yet: see apps/panel/deploy/README.md.
+#
+# Listens on a unix socket (/run/wefaber/codemode-panel-<slot>.sock), never on TCP. nginx connects as www-data, so
+# the socket is 0660 with group www-data; ExecStartPost sets that once Bun has created it (hermes is in www-data).
+
+[Unit]
+Description=WeFaber Code Mode panel (%i)
+After=network-online.target codemode-gateway@blue.service codemode-gateway@green.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hermes
+Group=hermes
+UMask=0007
+WorkingDirectory=/srv/codemode-panel/%i/apps/panel
+EnvironmentFile=/home/hermes/deploy/env/codemode-panel.env
+Environment=PANEL_LISTEN=unix:/run/wefaber/codemode-panel-%i.sock
+ExecStartPre=/bin/rm -f /run/wefaber/codemode-panel-%i.sock
+ExecStart=/opt/bun/bun server/index.ts
+ExecStartPost=/bin/sh -c 'for i in $(seq 1 100); do [ -S /run/wefaber/codemode-panel-%i.sock ] && break; sleep 0.1; done; /bin/chgrp www-data /run/wefaber/codemode-panel-%i.sock && /bin/chmod 0660 /run/wefaber/codemode-panel-%i.sock'
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/wefaber
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
