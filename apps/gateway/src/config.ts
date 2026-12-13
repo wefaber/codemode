@@ -16,6 +16,13 @@ export type GatewayConfig = {
   maxBytesPerDay: number
   /** `WCM_ADMIN_SOCKET`: unix socket that serves only `/admin/*` for the panel (D6). Unset: loopback TCP only. */
   adminSocket?: string
+  /**
+   * `WCM_PUBLIC_URL` (e.g. `https://mcp.wefaber.net`): turns on the OAuth front door (`oauth.ts`) for connectors
+   * that cannot send a fixed bearer header. Unset: bearer tokens only, as before.
+   */
+  publicUrl?: string
+  /** `WCM_OAUTH_REDIRECTS`: comma-separated exact redirect URIs accepted besides the Claude callbacks and loopback. */
+  oauthRedirects?: string[]
 }
 
 type Env = Record<string, string | undefined>
@@ -47,5 +54,26 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     callsPerMinute: int(env, 'WCM_CALLS_PER_MINUTE', 600),
     maxBytesPerDay: int(env, 'WCM_MAX_BYTES_PER_DAY', 10 * 1024 * 1024),
     ...(env.WCM_ADMIN_SOCKET ? { adminSocket: env.WCM_ADMIN_SOCKET } : {}),
+    ...(env.WCM_PUBLIC_URL ? { publicUrl: publicUrl(env.WCM_PUBLIC_URL) } : {}),
+    ...(env.WCM_OAUTH_REDIRECTS
+      ? {
+          oauthRedirects: env.WCM_OAUTH_REDIRECTS.split(',')
+            .map((u) => u.trim())
+            .filter(Boolean),
+        }
+      : {}),
   }
+}
+
+function publicUrl(raw: string): string {
+  const url = new URL(raw)
+  if (
+    url.protocol !== 'https:' &&
+    url.hostname !== '127.0.0.1' &&
+    url.hostname !== 'localhost'
+  )
+    throw new Error('WCM_PUBLIC_URL must be https')
+  if (url.pathname !== '/' || url.search || url.hash)
+    throw new Error('WCM_PUBLIC_URL must be an origin, without a path')
+  return url.origin
 }

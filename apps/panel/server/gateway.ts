@@ -1,8 +1,9 @@
 import { GraphQLError } from 'graphql'
 
 /**
- * The panel's only way to the gateway's data: its loopback `/admin/*` JSON. The panel never opens the gateway's
- * SQLite, so the gateway stays its only writer, and every mutation goes through the same code as the CLI.
+ * The panel's only way to the gateway's data: the gateway's `/admin/*` JSON, over its admin unix socket on the VPS
+ * (`WCM_ADMIN_SOCKET`, paso 7) or loopback TCP in development. The panel never opens the gateway's SQLite, so the
+ * gateway stays its only writer, and every mutation goes through the same code as the CLI.
  */
 export type GatewayClient = {
   get<T>(

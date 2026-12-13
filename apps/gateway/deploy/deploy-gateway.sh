@@ -5,7 +5,9 @@
 #
 # One deploy = one release directory, started in the IDLE slot, health-checked on
 # the loopback port of that slot, and only then pointed at by
-# /srv/codemode/current (+ the nginx upstream, once the vhost is enabled). The
+# /srv/codemode/current (+ the nginx upstream, once the vhost is enabled, and
+# the stable admin-socket symlink /run/wefaber/codemode-gateway.sock when the
+# slot env defines WCM_ADMIN_SOCKET — paso 7, issue #29). The
 # slot that was live stays up, so a rollback is two symlink/sed writes and a
 # reload: no restart, no downtime.
 #
@@ -16,6 +18,7 @@
 set -euo pipefail
 
 ROOT=${CODEMODE_ROOT:-/srv/codemode}
+RUNDIR=${CODEMODE_RUNDIR:-/run/wefaber}
 ENVDIR=${CODEMODE_ENVDIR:-/home/hermes/deploy/env}
 CONF=${CODEMODE_NGINX_CONF:-/etc/nginx/sites-available/mcp.wefaber.net}
 ENABLED=${CODEMODE_NGINX_ENABLED:-/etc/nginx/sites-enabled/mcp.wefaber.net}
@@ -54,6 +57,46 @@ port_of() {
 }
 
 slot_pidfile() { printf '%s/.rehearsal-%s.pid' "$ROOT" "$1"; }
+
+# WCM_ADMIN_SOCKET of a slot (paso 7, issue #29): empty when the slot env does
+# not define it yet, in which case /admin stays loopback-TCP only and there is
+# no stable symlink to maintain. The convention is one socket per slot under
+# $RUNDIR: /run/wefaber/codemode-gateway-<slot>.sock.
+admin_socket_of() {
+  local file="$ENVDIR/codemode-gateway-$1.env"
+  [ -f "$file" ] || return 0
+  sed -nE 's/^WCM_ADMIN_SOCKET=([^[:space:]#]+).*/\1/p' "$file" | head -1
+}
+
+ADMIN_STABLE="$RUNDIR/codemode-gateway.sock"
+
+# Point the stable admin symlink the panel uses (WCM_ADMIN_URL=http://unix:$ADMIN_STABLE:/admin)
+# at the given slot's socket. Fails when the slot configures WCM_ADMIN_SOCKET but
+# the socket is not there: switching then would strand the panel.
+point_admin_socket() {
+  local slot=$1 sock
+  sock=$(admin_socket_of "$slot")
+  if [ -z "$sock" ]; then
+    log "slot $slot sin WCM_ADMIN_SOCKET: /admin sigue por loopback TCP"
+    return 0
+  fi
+  [ -S "$sock" ] || { printf '   %s no existe tras arrancar el slot %s\n' "$sock" "$slot" >&2; return 1; }
+  ln -sfn "$sock" "$ADMIN_STABLE"
+  printf '   admin socket estable -> %s\n' "$sock"
+}
+
+# The listener must answer 401 without a token (proves it is up and enforcing),
+# never 404/000. Retried because the socket appears with the process start.
+wait_admin_socket() {
+  local sock=$1 attempt code
+  for attempt in $(seq 1 10); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$sock" http://localhost/admin/whoami 2>/dev/null || true)
+    [ "$code" = 401 ] && return 0
+    sleep 1
+  done
+  printf '   socket admin %s no responde 401 sin token (último código: %s)\n' "$sock" "${code:-sin respuesta}" >&2
+  return 1
+}
 
 start_slot() {
   local slot=$1
@@ -121,6 +164,7 @@ on_exit() {
   if [ "$SWITCHED" = 1 ]; then
     point_current "$OLD_TARGET" || true
     switch_nginx "$(port_of "$LIVE")" || true
+    point_admin_socket "$LIVE" || true
   fi
   # El slot anterior sigue corriendo: para volver no se reinicia nada.
   if [ "$SLOT_RUNNER" = systemd ]; then
@@ -146,9 +190,34 @@ if [ "$SLOT_RUNNER" = systemd ]; then
   # La unit es la del repo: si falta en el host, se instala (idempotente).
   sudo -n install -o root -g root -m 644 "$REPO/apps/gateway/deploy/codemode-gateway@.service" \
     /etc/systemd/system/codemode-gateway@.service
+  # /run is tmpfs: without tmpfiles the admin socket dir (paso 7) vanishes on
+  # reboot and the gateway cannot bind its socket. The panel deploy installs
+  # the same file; installing it here too keeps the gateway self-sufficient.
+  sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/wefaber-run.conf" \
+    /etc/tmpfiles.d/wefaber.conf
+  sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
+  sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/wefaber.conf || true
   sudo -n systemctl daemon-reload
 fi
 printf '   live=%s idle=%s puerto=%s release=%s\n' "$LIVE" "$IDLE" "$IDLE_PORT" "$(basename "$RELEASE")"
+# Optional agent-token pair check (#32): only when CODEMODE_TOKEN_CHECK is set (selector: token, hash,
+# hash prefix or exact label) with CODEMODE_TOKEN_INGRESS=public|tailnet for the path the product is
+# reached on. Unset = no change to the deploy. Set, it must pass before anything is switched: a revoked,
+# expired or ingress-mismatched token would otherwise surface later as a mute UNAUTHENTICATED.
+if [ -n "${CODEMODE_TOKEN_INGRESS:-}" ] && [ -z "${CODEMODE_TOKEN_CHECK:-}" ]; then
+  die "CODEMODE_TOKEN_INGRESS sin CODEMODE_TOKEN_CHECK: falta el token a verificar"
+fi
+if [ -n "${CODEMODE_TOKEN_CHECK:-}" ]; then
+  TOKEN_DB=$(sed -nE 's/^WCM_GATEWAY_DB=(.+)/\1/p' "$ENVDIR/codemode-gateway.env" | head -1)
+  [ -n "$TOKEN_DB" ] || TOKEN_DB="$ROOT/data/gateway.sqlite"
+  [ -f "$TOKEN_DB" ] || die "CODEMODE_TOKEN_CHECK: no existe la base del gateway $TOKEN_DB"
+  CHECK_ARGS=(token check "$CODEMODE_TOKEN_CHECK")
+  if [ -n "${CODEMODE_TOKEN_INGRESS:-}" ]; then
+    CHECK_ARGS+=(--ingress "$CODEMODE_TOKEN_INGRESS")
+  fi
+  WCM_GATEWAY_DB="$TOKEN_DB" "$BUN" "$REPO/apps/gateway/src/cli.ts" "${CHECK_ARGS[@]}" \
+    || die "el token de agente ${CODEMODE_TOKEN_CHECK} no pasa el check del gateway (revocado, vencido o ingress distinto)"
+fi
 
 log 2/7 preparar el release
 mkdir -p "$RELEASE"
@@ -168,12 +237,20 @@ STEP="health check del slot $IDLE"
 wait_healthy "$IDLE_PORT" health || die "el slot $IDLE no responde /health"
 wait_healthy "$IDLE_PORT" ready || die "el slot $IDLE no responde /ready (base de datos)"
 printf '   /health y /ready en 200 con ok:true\n'
+IDLE_ADMIN_SOCKET=$(admin_socket_of "$IDLE")
+if [ -n "$IDLE_ADMIN_SOCKET" ]; then
+  wait_admin_socket "$IDLE_ADMIN_SOCKET" || die "el socket admin $IDLE_ADMIN_SOCKET del slot $IDLE no quedó escuchando (revisá WCM_ADMIN_SOCKET en codemode-gateway-$IDLE.env)"
+  printf '   socket admin %s responde 401 sin token\n' "$IDLE_ADMIN_SOCKET"
+else
+  printf '   sin WCM_ADMIN_SOCKET en codemode-gateway-%s.env: /admin sólo por loopback TCP\n' "$IDLE"
+fi
 
 log 6/7 switch a $IDLE
 STEP="switch a $IDLE"
 SWITCHED=1
 point_current "$ROOT/$IDLE"
 switch_nginx "$IDLE_PORT"
+point_admin_socket "$IDLE" || die "no pude dejar el symlink admin estable apuntando al slot $IDLE"
 if [ "$SLOT_RUNNER" = systemd ]; then
   # Only the live slot starts at boot: without this a reboot of the host leaves no
   # gateway listening and nginx answers 502. The old slot stays running until then.

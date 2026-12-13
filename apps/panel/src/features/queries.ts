@@ -49,9 +49,12 @@ export type Token = {
   revoked: boolean
   createdAt: number
   lastUsedAt: number | null
+  callsPerMinute: number | null
+  bytesPerDay: number | null
+  ingress: string | null
 }
 export const TOKENS_QUERY =
-  '{ tokens { hash label scopes expiresAt expired revoked createdAt lastUsedAt } }'
+  '{ tokens { hash label scopes expiresAt expired revoked createdAt lastUsedAt callsPerMinute bytesPerDay ingress } }'
 
 export type RunStats = {
   runs: number

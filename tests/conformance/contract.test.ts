@@ -4,24 +4,22 @@ import { harness } from '../harness.ts'
 /** Scope, audit, error and alias contract of SPEC R5, R9, R10 and R12. */
 
 describe('scope', () => {
-  test('a read token does not even have the write operations', async () => {
+  test('a read token calling a write operation gets FORBIDDEN, and nothing runs (R5)', async () => {
     const h = harness()
-    const r = await h.exec(
-      'read',
-      `return [typeof codemode.todo.items.create, typeof codemode.todo.items.list, Object.keys(codemode.todo.items).sort()]`,
-    )
-    expect(r.body.result).toEqual([
-      'undefined',
-      'function',
-      ['boom', 'get', 'list'],
-    ])
     const write = await h.exec(
       'read',
       `return await codemode.todo.items.create({ title: 'no' })`,
     )
     expect(write.body.ok).toBe(false)
-    expect(write.body.error.code).toBe('CODE_ERROR')
-    expect(write.body.error.message).toContain('not a function')
+    expect(write.body.error.code).toBe('FORBIDDEN')
+    expect(write.body.error.message).not.toContain('not a function')
+    expect(h.store.size).toBe(0)
+    const caught = await h.exec(
+      'read',
+      `try { await codemode.todo.items.create({ title: 'no' }) } catch (e) { return e.message } return 'ran'`,
+    )
+    expect(caught.body.ok).toBe(true)
+    expect(caught.body.result).toContain('not available')
     expect(h.store.size).toBe(0)
   })
 
