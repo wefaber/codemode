@@ -1,0 +1,24 @@
+{
+  "name": "@wefaber/codemode-from-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code Mode in front of any MCP server: search and execute instead of every tool schema",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "codemode-wrap": "./src/bin.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "dependencies": {
+    "@wefaber/codemode": "workspace:*",
+    "@wefaber/codemode-mcp": "workspace:*",
+    "@wefaber/codemode-sandbox-quickjs": "workspace:*"
+  }
+}
