@@ -11,6 +11,23 @@ import type { Plugin } from 'graphql-yoga'
 export const MAX_DEPTH = 8
 export const MAX_QUERY_LENGTH = 4000
 
+function selectionDepth(
+  sel: SelectionSetNode['selections'][number],
+  ctx: ValidationContext,
+  seen: Set<string>,
+): number {
+  if (sel.kind === Kind.FIELD) {
+    if (sel.name.value.startsWith('__')) return 0
+    return sel.selectionSet ? 1 + depthOf(sel.selectionSet, ctx, seen) : 1
+  }
+  if (sel.kind === Kind.INLINE_FRAGMENT)
+    return depthOf(sel.selectionSet, ctx, seen)
+  if (sel.kind !== Kind.FRAGMENT_SPREAD || seen.has(sel.name.value)) return 0
+  const frag = ctx.getFragment(sel.name.value)
+  if (!frag) return 0
+  return depthOf(frag.selectionSet, ctx, new Set([...seen, sel.name.value]))
+}
+
 function depthOf(
   set: SelectionSetNode | undefined,
   ctx: ValidationContext,
@@ -18,24 +35,8 @@ function depthOf(
 ): number {
   if (!set) return 0
   let max = 0
-  for (const sel of set.selections) {
-    if (sel.kind === Kind.FIELD) {
-      if (sel.name.value.startsWith('__')) continue
-      max = Math.max(
-        max,
-        sel.selectionSet ? 1 + depthOf(sel.selectionSet, ctx, seen) : 1,
-      )
-    } else if (sel.kind === Kind.INLINE_FRAGMENT) {
-      max = Math.max(max, depthOf(sel.selectionSet, ctx, seen))
-    } else if (sel.kind === Kind.FRAGMENT_SPREAD && !seen.has(sel.name.value)) {
-      const frag = ctx.getFragment(sel.name.value)
-      if (frag)
-        max = Math.max(
-          max,
-          depthOf(frag.selectionSet, ctx, new Set([...seen, sel.name.value])),
-        )
-    }
-  }
+  for (const sel of set.selections)
+    max = Math.max(max, selectionDepth(sel, ctx, seen))
   return max
 }
 

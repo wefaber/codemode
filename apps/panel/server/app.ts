@@ -43,6 +43,70 @@ const json = (body: unknown, status = 200) =>
 const failure = (status: number, code: string, message: string) =>
   json({ ok: false, error: { code, message } }, status)
 
+const ready = async (gateway: GatewayClient) => {
+  try {
+    await gateway.get('/whoami')
+    return json({ ok: true, gateway: true })
+  } catch {
+    return json({ ok: false, gateway: false }, 503)
+  }
+}
+
+const graphqlRoute = async (
+  deps: AppDeps,
+  yoga: ReturnType<typeof createYoga<{ ctx: Ctx }>>,
+  request: Request,
+) => {
+  const person = await deps.identify(request)
+  if (!person)
+    return failure(
+      401,
+      'UNAUTHENTICATED',
+      'Entrá por gateway.wefaber.net con tu cuenta de Cloudflare Access',
+    )
+  // JSON only: a cross-site form cannot send it without a preflight, which this origin never answers.
+  if (
+    request.method !== 'POST' ||
+    !(request.headers.get('content-type') ?? '').startsWith('application/json')
+  )
+    return failure(
+      415,
+      'VALIDATION',
+      'El panel sólo acepta POST con JSON en /graphql',
+    )
+  return yoga.fetch(request, { ctx: { person, gateway: deps.gateway } })
+}
+
+const staticHandler = (distDir: string) => {
+  const index = join(distDir, 'index.html')
+  return ({ request }: { request: Request }) => {
+    const path = normalize(
+      decodeURIComponent(new URL(request.url).pathname),
+    ).replace(/^[/\\]+/, '')
+    const file = join(distDir, path)
+    const inside = file.startsWith(distDir + sep)
+    if (path && inside && existsSync(file) && Bun.file(file).size > 0) {
+      const immutable = path.startsWith('assets')
+      return new Response(Bun.file(file), {
+        headers: {
+          ...SECURITY,
+          'cache-control': immutable
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache',
+        },
+      })
+    }
+    return new Response(Bun.file(index), {
+      headers: {
+        ...SECURITY,
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-cache',
+        'content-security-policy': CSP,
+      },
+    })
+  }
+}
+
 /**
  * HTTP shell of the panel: `/health`, `/ready`, `/graphql` behind Cloudflare Access and, when built, the SPA with
  * hashed assets cached for a year. The admin token never leaves this process.
@@ -62,65 +126,11 @@ export function createApp(deps: AppDeps) {
 
   const app = new Elysia()
     .get('/health', () => json({ ok: true, version: deps.version }))
-    .get('/ready', async () => {
-      try {
-        await deps.gateway.get('/whoami')
-        return json({ ok: true, gateway: true })
-      } catch {
-        return json({ ok: false, gateway: false }, 503)
-      }
-    })
-    .all('/graphql', async ({ request }) => {
-      const person = await deps.identify(request)
-      if (!person)
-        return failure(
-          401,
-          'UNAUTHENTICATED',
-          'Entrá por gateway.wefaber.net con tu cuenta de Cloudflare Access',
-        )
-      // JSON only: a cross-site form cannot send it without a preflight, which this origin never answers.
-      if (
-        request.method !== 'POST' ||
-        !(request.headers.get('content-type') ?? '').startsWith(
-          'application/json',
-        )
-      )
-        return failure(
-          415,
-          'VALIDATION',
-          'El panel sólo acepta POST con JSON en /graphql',
-        )
-      return yoga.fetch(request, { ctx: { person, gateway: deps.gateway } })
-    })
+    .get('/ready', () => ready(deps.gateway))
+    .all('/graphql', ({ request }) => graphqlRoute(deps, yoga, request))
 
   if (existsSync(distDir)) {
-    const index = join(distDir, 'index.html')
-    app.get('/*', ({ request }) => {
-      const path = normalize(
-        decodeURIComponent(new URL(request.url).pathname),
-      ).replace(/^[/\\]+/, '')
-      const file = join(distDir, path)
-      const inside = file.startsWith(distDir + sep)
-      if (path && inside && existsSync(file) && Bun.file(file).size > 0) {
-        const immutable = path.startsWith('assets')
-        return new Response(Bun.file(file), {
-          headers: {
-            ...SECURITY,
-            'cache-control': immutable
-              ? 'public, max-age=31536000, immutable'
-              : 'no-cache',
-          },
-        })
-      }
-      return new Response(Bun.file(index), {
-        headers: {
-          ...SECURITY,
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-cache',
-          'content-security-policy': CSP,
-        },
-      })
-    })
+    app.get('/*', staticHandler(distDir))
   }
   return app
 }

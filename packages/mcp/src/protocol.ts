@@ -30,6 +30,11 @@ export type ToolInfo = {
   descriptions?: Partial<Record<WcmTool, string>>
 }
 
+type RunTool = (
+  kind: WcmTool,
+  code: string,
+) => Promise<{ body: unknown; isError: boolean }>
+
 const CODE_INPUT = {
   type: 'object',
   properties: {
@@ -78,6 +83,47 @@ const err = (id: Id, code: number, message: string): RpcResponse => ({
   error: { code, message },
 })
 
+const validEnvelope = (msg: unknown): msg is RpcRequest => {
+  if (msg === null || typeof msg !== 'object' || Array.isArray(msg))
+    return false
+  const candidate = msg as RpcRequest
+  return candidate.jsonrpc === '2.0' && typeof candidate.method === 'string'
+}
+
+const initializeResult = (
+  id: Id,
+  params: Record<string, unknown>,
+  info: ToolInfo,
+): RpcResponse => {
+  const asked = String(params.protocolVersion ?? '')
+  return ok(id, {
+    protocolVersion: SUPPORTED_VERSIONS.includes(asked)
+      ? asked
+      : SUPPORTED_VERSIONS[0],
+    capabilities: { tools: {} },
+    serverInfo: { name: info.product, version: '1' },
+    instructions: instructionsFor(info),
+  })
+}
+
+const callTool = async (
+  id: Id,
+  params: Record<string, unknown>,
+  runTool: RunTool,
+): Promise<RpcResponse> => {
+  const name = params.name
+  const args = (params.arguments ?? {}) as Record<string, unknown>
+  if (!(WCM_MCP_TOOLS as readonly unknown[]).includes(name))
+    return err(id, -32602, `Unknown tool: ${String(name)}`)
+  if (typeof args.code !== 'string')
+    return err(id, -32602, 'Missing `code` (string)')
+  const { body, isError } = await runTool(name as WcmTool, args.code)
+  return ok(id, {
+    content: [{ type: 'text', text: JSON.stringify(body) }],
+    isError,
+  })
+}
+
 /**
  * Handles one message. `null` means "no reply" (notifications). `runTool` runs the code and returns the body shown to
  * the model; the protocol knows nothing about tokens or sandboxes.
@@ -85,53 +131,23 @@ const err = (id: Id, code: number, message: string): RpcResponse => ({
 export async function handleRpc(
   msg: RpcRequest,
   info: ToolInfo,
-  runTool: (
-    kind: WcmTool,
-    code: string,
-  ) => Promise<{ body: unknown; isError: boolean }>,
+  runTool: RunTool,
 ): Promise<RpcResponse | null> {
-  if (
-    msg === null ||
-    typeof msg !== 'object' ||
-    Array.isArray(msg) ||
-    msg.jsonrpc !== '2.0' ||
-    typeof msg.method !== 'string'
-  )
-    return err(null, -32600, 'Invalid JSON-RPC message')
+  if (!validEnvelope(msg)) return err(null, -32600, 'Invalid JSON-RPC message')
   const hasId = typeof msg.id === 'string' || typeof msg.id === 'number'
   if (!hasId) return null // notification (`notifications/initialized`, ...)
   const id = msg.id as Id
   const params = (msg.params ?? {}) as Record<string, unknown>
 
   switch (msg.method) {
-    case 'initialize': {
-      const asked = String(params.protocolVersion ?? '')
-      return ok(id, {
-        protocolVersion: SUPPORTED_VERSIONS.includes(asked)
-          ? asked
-          : SUPPORTED_VERSIONS[0],
-        capabilities: { tools: {} },
-        serverInfo: { name: info.product, version: '1' },
-        instructions: instructionsFor(info),
-      })
-    }
+    case 'initialize':
+      return initializeResult(id, params, info)
     case 'ping':
       return ok(id, {})
     case 'tools/list':
       return ok(id, { tools: toolsFor(info) })
-    case 'tools/call': {
-      const name = params.name
-      const args = (params.arguments ?? {}) as Record<string, unknown>
-      if (!(WCM_MCP_TOOLS as readonly unknown[]).includes(name))
-        return err(id, -32602, `Unknown tool: ${String(name)}`)
-      if (typeof args.code !== 'string')
-        return err(id, -32602, 'Missing `code` (string)')
-      const { body, isError } = await runTool(name as WcmTool, args.code)
-      return ok(id, {
-        content: [{ type: 'text', text: JSON.stringify(body) }],
-        isError,
-      })
-    }
+    case 'tools/call':
+      return callTool(id, params, runTool)
     default:
       return err(id, -32601, `Unsupported method: ${msg.method}`)
   }

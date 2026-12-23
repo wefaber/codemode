@@ -19,7 +19,9 @@ type Entry = {
   access?: string
 }
 
-const expand = (value: string, env: Record<string, string | undefined>) =>
+type Env = Record<string, string | undefined>
+
+const expand = (value: string, env: Env) =>
   value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
     const found = env[name]
     if (found === undefined)
@@ -27,9 +29,49 @@ const expand = (value: string, env: Record<string, string | undefined>) =>
     return found
   })
 
+const mapValues = (
+  values: Record<string, string> | undefined,
+  env: Env,
+): Record<string, string> | undefined =>
+  values &&
+  Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [key, expand(value, env)]),
+  )
+
+const accessOf = (name: string, entry: Entry): Level => {
+  const access = entry.access ?? 'write'
+  if (access !== 'read' && access !== 'write' && access !== 'admin')
+    throw new Error(`${name}: access must be read, write or admin`)
+  return access
+}
+
+const entryOf = (
+  name: string,
+  entry: Entry,
+  env: Env,
+): ConfiguredServer | null => {
+  if (entry.enabled === false) return null
+  const access = accessOf(name, entry)
+  if (entry.url)
+    return {
+      url: expand(entry.url, env),
+      headers: mapValues(entry.headers, env),
+      access,
+    }
+  const [command, ...args] = [entry.command ?? [], entry.args ?? []].flat()
+  if (!command) throw new Error(`${name}: needs \`command\` or \`url\``)
+  return {
+    command: expand(command, env),
+    args: args.map((arg) => expand(arg, env)),
+    env: mapValues(entry.env ?? entry.environment, env),
+    cwd: entry.cwd,
+    access,
+  }
+}
+
 export function parseConfig(
   raw: unknown,
-  env: Record<string, string | undefined> = process.env,
+  env: Env = process.env,
 ): Record<string, ConfiguredServer> {
   const file = (raw ?? {}) as {
     mcpServers?: Record<string, Entry>
@@ -38,35 +80,10 @@ export function parseConfig(
   const entries = file.mcpServers ?? file.mcp
   if (!entries) throw new Error('The config needs `mcpServers` or `mcp`')
 
-  const map = (values?: Record<string, string>) =>
-    values &&
-    Object.fromEntries(
-      Object.entries(values).map(([k, v]) => [k, expand(v, env)]),
-    )
-
   const out: Record<string, ConfiguredServer> = {}
   for (const [name, entry] of Object.entries(entries)) {
-    if (entry.enabled === false) continue
-    const access = entry.access ?? 'write'
-    if (access !== 'read' && access !== 'write' && access !== 'admin')
-      throw new Error(`${name}: access must be read, write or admin`)
-    if (entry.url) {
-      out[name] = {
-        url: expand(entry.url, env),
-        headers: map(entry.headers),
-        access,
-      }
-      continue
-    }
-    const [command, ...args] = [entry.command ?? [], entry.args ?? []].flat()
-    if (!command) throw new Error(`${name}: needs \`command\` or \`url\``)
-    out[name] = {
-      command: expand(command, env),
-      args: args.map((a) => expand(a, env)),
-      env: map(entry.env ?? entry.environment),
-      cwd: entry.cwd,
-      access,
-    }
+    const server = entryOf(name, entry, env)
+    if (server) out[name] = server
   }
   return out
 }

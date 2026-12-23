@@ -1,4 +1,4 @@
-const LOCALE = 'es-AR'
+export const LOCALE = 'es-AR'
 
 export function bytes(n: number): string {
   if (n < 1024) return `${n} B`
@@ -18,18 +18,24 @@ export function ms(n: number | null): string {
   return `${(n / 1000).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} s`
 }
 
+const RELATIVE_UNITS: [number, number, string][] = [
+  [60_000, 1000, 's'],
+  [3_600_000, 60_000, 'min'],
+  [86_400_000, 3_600_000, 'h'],
+  [Infinity, 86_400_000, 'd'],
+]
+
+const relativeUnit = (abs: number): [number, string] => {
+  const [, divisor, unit] =
+    RELATIVE_UNITS.find(([limit]) => abs < limit) ??
+    (RELATIVE_UNITS[RELATIVE_UNITS.length - 1] as [number, number, string])
+  return [Math.round(abs / divisor), unit]
+}
+
 /** "hace 3 min", "en 2 d": short, for lists. */
 export function relative(at: number, now: number): string {
   const diff = at - now
-  const abs = Math.abs(diff)
-  const [value, unit] =
-    abs < 60_000
-      ? [Math.round(abs / 1000), 's']
-      : abs < 3_600_000
-        ? [Math.round(abs / 60_000), 'min']
-        : abs < 86_400_000
-          ? [Math.round(abs / 3_600_000), 'h']
-          : [Math.round(abs / 86_400_000), 'd']
+  const [value, unit] = relativeUnit(Math.abs(diff))
   if (unit === 's' && value < 5) return 'recién'
   return diff < 0 ? `hace ${value} ${unit}` : `en ${value} ${unit}`
 }
@@ -40,33 +46,6 @@ export function duration(n: number): string {
   const h = Math.floor(min / 60)
   if (h < 48) return `${h} h ${min % 60} min`
   return `${Math.floor(h / 24)} d ${h % 24} h`
-}
-
-export function dateTime(at: number): string {
-  return new Date(at).toLocaleString(LOCALE, {
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  })
-}
-
-export function time(at: number): string {
-  return new Date(at).toLocaleTimeString(LOCALE, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  })
-}
-
-export function hourMinute(at: number): string {
-  return new Date(at).toLocaleTimeString(LOCALE, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  })
 }
 
 export const percent = (r: number) =>

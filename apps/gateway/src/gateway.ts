@@ -11,8 +11,10 @@ import {
 } from '@wefaber/codemode'
 import {
   createLimiter,
+  errorResponse as error,
   handleRpc,
   outcomeBody,
+  outcomeStatus,
   type AuditRow,
   type CodeOutcome,
   type RpcRequest,
@@ -40,24 +42,6 @@ export type GatewayDeps = {
   newRunId?: () => string
   onError?: (err: unknown, where: string) => void
 }
-
-const STATUS: Partial<Record<WcmErrorCode, number>> = {
-  UNAUTHENTICATED: 401,
-  FORBIDDEN: 403,
-  VALIDATION: 400,
-  LIMIT_REACHED: 413,
-  RATE_LIMITED: 429,
-}
-
-const error = (
-  code: WcmErrorCode,
-  message: string,
-  headers?: Record<string, string>,
-) =>
-  Response.json(
-    { ok: false, error: { code, message } },
-    { status: STATUS[code] ?? 500, headers },
-  )
 
 class HttpError extends Error {
   constructor(
@@ -114,6 +98,17 @@ const INFO: ToolInfo = {
  * `/catalog`, `/health`. Domain logic lives in the products; this only authenticates, routes, audits and budgets.
  */
 export function createGateway(deps: GatewayDeps) {
+  const ctx = createGatewayContext(deps)
+  return {
+    handler: (request: Request, peer?: string) =>
+      handleGateway(ctx, request, peer),
+    adminHandler: (request: Request) => handleAdmin(ctx, request),
+    catalog: ctx.catalog,
+    tokens: ctx.tokens,
+  }
+}
+
+function createGatewayContext(deps: GatewayDeps) {
   const { db, config, sandbox } = deps
   const now = deps.now ?? Date.now
   const newRunId = deps.newRunId ?? (() => crypto.randomUUID())
@@ -158,7 +153,6 @@ export function createGateway(deps: GatewayDeps) {
     onError,
   }
   const limits = { ...DEFAULT_LIMITS, timeoutMs: config.runTimeoutMs }
-
   const usedToday = db.prepare<{ bytes: number }, [string, string]>(
     'SELECT bytes FROM usage WHERE token_hash = ? AND day = ?',
   )
@@ -171,268 +165,355 @@ export function createGateway(deps: GatewayDeps) {
        error_code, spec_versions, via, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const day = () => new Date(now()).toISOString().slice(0, 10)
-
-  const record = (row: AuditRow) => {
-    try {
-      insertRun.run(
-        row.runId,
-        row.product,
-        row.tokenId,
-        row.agentLabel,
-        row.kind,
-        JSON.stringify(row.ops),
-        row.calls,
-        row.ms,
-        row.resultBytes,
-        row.truncated ? 1 : 0,
-        row.errorCode,
-        row.specVersion,
-        row.via,
-        row.createdAt,
-      )
-      if (row.resultBytes > 0) addUsage.run(row.tokenId, day(), row.resultBytes)
-    } catch (err) {
-      onError(err, 'audit')
-    }
+  return {
+    db,
+    config,
+    sandbox,
+    now,
+    newRunId,
+    onError,
+    catalog,
+    tokens,
+    oauth,
+    limiter,
+    callBudget,
+    productFetch,
+    admin,
+    forward,
+    limits,
+    usedToday,
+    addUsage,
+    insertRun,
+    day,
   }
+}
 
-  /** One run: validate, budget, sandbox, audit. `execute` is routed by product; `search` sees the visible catalog. */
-  async function run(
-    principal: GatewayPrincipal,
-    kind: WcmTool,
-    code: string,
-  ): Promise<{ outcome: CodeOutcome; runId: string }> {
-    const runId = newRunId()
-    if (code.length === 0)
-      return { outcome: rejected('VALIDATION', 'Missing code to run'), runId }
-    if (code.length > MAX_CODE_CHARS)
-      return {
-        outcome: rejected(
-          'VALIDATION',
-          `Code is limited to ${MAX_CODE_CHARS / 1024} KB`,
-        ),
-        runId,
-      }
-    // Per-token caps win over the global env limits when set (#30); `null` means "use the global".
-    const bytesLimit = principal.bytesPerDay ?? config.maxBytesPerDay
-    const callsLimit = principal.callsPerMinute ?? config.callsPerMinute
-    const used = usedToday.get(principal.tokenId, day())?.bytes ?? 0
-    if (used >= bytesLimit)
-      return {
-        outcome: rejected(
-          'RATE_LIMITED',
-          `The daily result budget of this token is exhausted (${bytesLimit} bytes/day)`,
-        ),
-        runId,
-      }
-    const acquired = limiter.acquire(principal.tokenId)
-    if (!acquired.ok)
-      return { outcome: rejected('RATE_LIMITED', acquired.message), runId }
+type GatewayContext = ReturnType<typeof createGatewayContext>
 
-    const ops: string[] = []
-    const touched = new Map<string, string>()
-    let outcome: CodeOutcome
-    try {
-      const visible = catalog.visible(principal.scopes)
-      if (kind === 'search') {
-        for (const { product } of visible)
-          touched.set(product.product, product.version)
-        outcome = await sandbox.run({
-          code,
-          host: {},
-          data: { spec: catalog.visibleSpec(principal.scopes) },
-          limits,
-        })
-      } else {
-        outcome = await sandbox.run({
-          code,
-          name: 'codemode',
-          host: buildHost(
-            forward,
-            {
-              tokenHash: principal.tokenId,
-              scopes: principal.scopes,
-              label: principal.label ?? null,
-              runId,
-            },
-            visible,
-            {
-              onCall: (id, product) => {
-                // Before anything else: a refused call is not in `ops` and never reaches the product.
-                if (!callBudget.take(principal.tokenId, callsLimit))
-                  throw new OpError(
-                    'RATE_LIMITED',
-                    `This token reached ${callsLimit} product calls per minute; ` +
-                      'retry in the next minute, or make fewer calls (filter inside the code, return only what you need)',
-                  )
-                ops.push(id)
-                const entry = catalog.get(product)
-                if (entry) touched.set(product, entry.version)
-              },
-            },
-          ),
-          limits,
-        })
-      }
-    } finally {
-      acquired.slot.release()
-    }
+function recordRow(ctx: GatewayContext, row: AuditRow) {
+  try {
+    ctx.insertRun.run(
+      row.runId,
+      row.product,
+      row.tokenId,
+      row.agentLabel,
+      row.kind,
+      JSON.stringify(row.ops),
+      row.calls,
+      row.ms,
+      row.resultBytes,
+      row.truncated ? 1 : 0,
+      row.errorCode,
+      row.specVersion,
+      row.via,
+      row.createdAt,
+    )
+    if (row.resultBytes > 0)
+      ctx.addUsage.run(row.tokenId, ctx.day(), row.resultBytes)
+  } catch (err) {
+    ctx.onError(err, 'audit')
+  }
+}
 
-    record({
+function preflightRun(
+  ctx: GatewayContext,
+  principal: GatewayPrincipal,
+  code: string,
+  runId: string,
+): { outcome: CodeOutcome; runId: string } | null {
+  if (code.length === 0)
+    return { outcome: rejected('VALIDATION', 'Missing code to run'), runId }
+  if (code.length > MAX_CODE_CHARS)
+    return {
+      outcome: rejected(
+        'VALIDATION',
+        `Code is limited to ${MAX_CODE_CHARS / 1024} KB`,
+      ),
       runId,
-      product: [...touched.keys()].join(','),
-      tokenId: principal.tokenId,
-      agentLabel: principal.label ?? null,
-      kind,
-      ops,
-      calls: outcome.calls,
-      ms: outcome.ms,
-      resultBytes: outcome.ok ? outcome.result.length : 0,
-      truncated: outcome.ok ? outcome.truncated : false,
-      errorCode: outcome.ok ? null : outcome.error.code,
-      specVersion: [...touched].map(([p, v]) => `${p}@${v}`).join(','),
-      via: 'gateway',
-      createdAt: now(),
+    }
+  // Per-token caps win over the global env limits when set (#30); `null` means "use the global".
+  const bytesLimit = principal.bytesPerDay ?? ctx.config.maxBytesPerDay
+  const used = ctx.usedToday.get(principal.tokenId, ctx.day())?.bytes ?? 0
+  if (used >= bytesLimit)
+    return {
+      outcome: rejected(
+        'RATE_LIMITED',
+        `The daily result budget of this token is exhausted (${bytesLimit} bytes/day)`,
+      ),
+      runId,
+    }
+  return null
+}
+
+type RunState = {
+  ops: string[]
+  touched: Map<string, string>
+}
+
+function callRecorder(
+  ctx: GatewayContext,
+  principal: GatewayPrincipal,
+  callsLimit: number,
+  state: RunState,
+) {
+  return (id: string, product: string) => {
+    // Before anything else: a refused call is not in `ops` and never reaches the product.
+    if (!ctx.callBudget.take(principal.tokenId, callsLimit))
+      throw new OpError(
+        'RATE_LIMITED',
+        `This token reached ${callsLimit} product calls per minute; ` +
+          'retry in the next minute, or make fewer calls (filter inside the code, return only what you need)',
+      )
+    state.ops.push(id)
+    const entry = ctx.catalog.get(product)
+    if (entry) state.touched.set(product, entry.version)
+  }
+}
+
+async function runSandbox(
+  ctx: GatewayContext,
+  principal: GatewayPrincipal,
+  kind: WcmTool,
+  code: string,
+  runId: string,
+  state: RunState,
+  callsLimit: number,
+): Promise<CodeOutcome> {
+  const visible = ctx.catalog.visible(principal.scopes)
+  if (kind === 'search') {
+    for (const { product } of visible)
+      state.touched.set(product.product, product.version)
+    return ctx.sandbox.run({
+      code,
+      host: {},
+      data: { spec: ctx.catalog.visibleSpec(principal.scopes) },
+      limits: ctx.limits,
     })
-    return { outcome, runId }
   }
-
-  const authenticate = (request: Request) => {
-    const principal =
-      tokens.authenticate(request) ??
-      oauth?.authenticate(
-        parseAuthorization(request.headers.get('authorization')),
-      ) ??
-      null
-    return (
-      principal ??
-      error('UNAUTHENTICATED', 'A valid token is required', {
-        // RFC 9728: tells OAuth clients (claude.ai connectors) where to sign in.
-        'www-authenticate': oauth?.challenge ?? 'Bearer',
-      })
-    )
-  }
-
-  const direct = async (request: Request, kind: WcmTool) => {
-    const principal = authenticate(request)
-    if (principal instanceof Response) return principal
-    try {
-      const body = await readJson(request)
-      const code = (body as { code?: unknown } | null)?.code
-      if (typeof code !== 'string')
-        throw new HttpError('VALIDATION', 'Missing `code` (string)')
-      const { outcome, runId } = await run(principal, kind, code)
-      const status = outcome.ok
-        ? 200
-        : outcome.error.code === 'RATE_LIMITED'
-          ? 429
-          : outcome.error.code === 'VALIDATION'
-            ? 400
-            : 200
-      return Response.json(outcomeBody(outcome), {
-        status,
-        headers: { 'x-wcm-run-id': runId },
-      })
-    } catch (err) {
-      if (err instanceof HttpError) return error(err.code, err.message)
-      throw err
-    }
-  }
-
-  const mcp = async (request: Request) => {
-    const principal = authenticate(request)
-    if (principal instanceof Response) return principal
-    let message: unknown
-    try {
-      message = await readJson(request)
-    } catch (err) {
-      if (err instanceof HttpError && err.code === 'VALIDATION')
-        return Response.json({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: err.message },
-        })
-      if (err instanceof HttpError) return error(err.code, err.message)
-      throw err
-    }
-    const reply = await handleRpc(
-      message as RpcRequest,
-      INFO,
-      async (kind, code) => {
-        const { outcome } = await run(principal, kind, code)
-        return { body: outcomeBody(outcome), isError: !outcome.ok }
+  return ctx.sandbox.run({
+    code,
+    name: 'codemode',
+    host: buildHost(
+      ctx.forward,
+      {
+        tokenHash: principal.tokenId,
+        scopes: principal.scopes,
+        label: principal.label ?? null,
+        runId,
       },
-    )
-    return reply ? Response.json(reply) : new Response(null, { status: 202 })
-  }
+      visible,
+      { onCall: callRecorder(ctx, principal, callsLimit, state) },
+    ),
+    limits: ctx.limits,
+  })
+}
 
-  /** `peer` is the socket address (`server.requestIP`); without it `/admin` answers 404, as from outside. */
-  const handler = async (
-    request: Request,
-    peer?: string,
-  ): Promise<Response> => {
-    const { pathname } = new URL(request.url)
-    if (pathname === '/health' && request.method === 'GET')
-      return Response.json({ ok: true })
-    if (pathname === '/ready' && request.method === 'GET') {
-      try {
-        db.query('SELECT 1').get()
-        return Response.json({ ok: true, products: catalog.list().length })
-      } catch (err) {
-        onError(err, 'ready')
-        return Response.json({ ok: false }, { status: 503 })
-      }
-    }
-    if (oauth) {
-      const answer = await oauth.handle(request)
-      if (answer) return answer
-    }
-    if (pathname === '/catalog') {
-      if (request.method !== 'GET')
-        return new Response(null, { status: 405, headers: { allow: 'GET' } })
-      const principal = authenticate(request)
-      if (principal instanceof Response) return principal
-      // Products and operation counts the token can use. The product URLs never leave the gateway.
-      const counts = new Map<
-        string,
-        { version: string; major: number; ops: number }
-      >()
-      for (const { product } of catalog.visible(principal.scopes)) {
-        const row = counts.get(product.product) ?? {
-          version: product.version,
-          major: product.major,
-          ops: 0,
-        }
-        row.ops += 1
-        counts.set(product.product, row)
-      }
+function recordRun(
+  ctx: GatewayContext,
+  principal: GatewayPrincipal,
+  kind: WcmTool,
+  runId: string,
+  outcome: CodeOutcome,
+  state: RunState,
+) {
+  const row: AuditRow = {
+    runId,
+    product: [...state.touched.keys()].join(','),
+    kind,
+    ops: state.ops,
+    tokenId: principal.tokenId,
+    agentLabel: principal.label ?? null,
+    calls: outcome.calls,
+    ms: outcome.ms,
+    resultBytes: outcome.ok ? outcome.result.length : 0,
+    truncated: outcome.ok ? outcome.truncated : false,
+    errorCode: outcome.ok ? null : outcome.error.code,
+    specVersion: [...state.touched].map(([p, v]) => `${p}@${v}`).join(','),
+    via: 'gateway',
+    createdAt: ctx.now(),
+  }
+  recordRow(ctx, row)
+}
+
+/** One run: validate, budget, sandbox, audit. `execute` is routed by product; `search` sees the visible catalog. */
+async function run(
+  ctx: GatewayContext,
+  principal: GatewayPrincipal,
+  kind: WcmTool,
+  code: string,
+): Promise<{ outcome: CodeOutcome; runId: string }> {
+  const runId = ctx.newRunId()
+  const early = preflightRun(ctx, principal, code, runId)
+  if (early) return early
+  const callsLimit = principal.callsPerMinute ?? ctx.config.callsPerMinute
+  const acquired = ctx.limiter.acquire(principal.tokenId)
+  if (!acquired.ok)
+    return { outcome: rejected('RATE_LIMITED', acquired.message), runId }
+  const state: RunState = { ops: [], touched: new Map() }
+  let outcome: CodeOutcome
+  try {
+    outcome = await runSandbox(
+      ctx,
+      principal,
+      kind,
+      code,
+      runId,
+      state,
+      callsLimit,
+    )
+  } finally {
+    acquired.slot.release()
+  }
+  recordRun(ctx, principal, kind, runId, outcome, state)
+  return { outcome, runId }
+}
+
+function authenticateRequest(ctx: GatewayContext, request: Request) {
+  const principal =
+    ctx.tokens.authenticate(request) ??
+    ctx.oauth?.authenticate(
+      parseAuthorization(request.headers.get('authorization')),
+    ) ??
+    null
+  return (
+    principal ??
+    error('UNAUTHENTICATED', 'A valid token is required', {
+      // RFC 9728: tells OAuth clients (claude.ai connectors) where to sign in.
+      'www-authenticate': ctx.oauth?.challenge ?? 'Bearer',
+    })
+  )
+}
+
+async function direct(ctx: GatewayContext, request: Request, kind: WcmTool) {
+  const principal = authenticateRequest(ctx, request)
+  if (principal instanceof Response) return principal
+  try {
+    const body = await readJson(request)
+    const code = (body as { code?: unknown } | null)?.code
+    if (typeof code !== 'string')
+      throw new HttpError('VALIDATION', 'Missing `code` (string)')
+    const { outcome, runId } = await run(ctx, principal, kind, code)
+    return Response.json(outcomeBody(outcome), {
+      status: outcomeStatus(outcome),
+      headers: { 'x-wcm-run-id': runId },
+    })
+  } catch (err) {
+    if (err instanceof HttpError) return error(err.code, err.message)
+    throw err
+  }
+}
+
+async function mcp(ctx: GatewayContext, request: Request) {
+  const principal = authenticateRequest(ctx, request)
+  if (principal instanceof Response) return principal
+  let message: unknown
+  try {
+    message = await readJson(request)
+  } catch (err) {
+    if (err instanceof HttpError && err.code === 'VALIDATION')
       return Response.json({
-        products: [...counts].map(([product, info]) => ({ product, ...info })),
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: err.message },
       })
-    }
-    if (pathname === '/mcp') {
-      // No SSE and no sessions: nothing to open with GET or close with DELETE.
-      if (request.method !== 'POST')
-        return new Response(null, { status: 405, headers: { allow: 'POST' } })
-      return mcp(request)
-    }
-    const tool = WCM_MCP_TOOLS.find((t) => pathname === `/codemode/${t}`)
-    if (tool) {
-      if (request.method !== 'POST')
-        return new Response(null, { status: 405, headers: { allow: 'POST' } })
-      return direct(request, tool)
-    }
-    return (
-      (await admin.handle(request, peer)) ?? new Response(null, { status: 404 })
-    )
+    if (err instanceof HttpError) return error(err.code, err.message)
+    throw err
   }
+  const reply = await handleRpc(
+    message as RpcRequest,
+    INFO,
+    async (kind, code) => {
+      const { outcome } = await run(ctx, principal, kind, code)
+      return { body: outcomeBody(outcome), isError: !outcome.ok }
+    },
+  )
+  return reply ? Response.json(reply) : new Response(null, { status: 202 })
+}
 
-  /** The admin unix socket serves `/admin/*` and nothing else: agents never reach the gateway through it. */
-  const adminHandler = async (request: Request): Promise<Response> =>
-    (await admin.handle(request, UNIX_PEER)) ??
+function readyResponse(ctx: GatewayContext): Response {
+  try {
+    ctx.db.query('SELECT 1').get()
+    return Response.json({ ok: true, products: ctx.catalog.list().length })
+  } catch (err) {
+    ctx.onError(err, 'ready')
+    return Response.json({ ok: false }, { status: 503 })
+  }
+}
+
+function catalogResponse(
+  ctx: GatewayContext,
+  request: Request,
+): Response | Promise<Response> {
+  if (request.method !== 'GET')
+    return new Response(null, { status: 405, headers: { allow: 'GET' } })
+  const principal = authenticateRequest(ctx, request)
+  if (principal instanceof Response) return principal
+  // Products and operation counts the token can use. The product URLs never leave the gateway.
+  const counts = new Map<
+    string,
+    { version: string; major: number; ops: number }
+  >()
+  for (const { product } of ctx.catalog.visible(principal.scopes)) {
+    const row = counts.get(product.product) ?? {
+      version: product.version,
+      major: product.major,
+      ops: 0,
+    }
+    row.ops += 1
+    counts.set(product.product, row)
+  }
+  return Response.json({
+    products: [...counts].map(([product, info]) => ({ product, ...info })),
+  })
+}
+
+function mcpRoute(ctx: GatewayContext, request: Request) {
+  // No SSE and no sessions: nothing to open with GET or close with DELETE.
+  if (request.method !== 'POST')
+    return new Response(null, { status: 405, headers: { allow: 'POST' } })
+  return mcp(ctx, request)
+}
+
+function toolRoute(ctx: GatewayContext, request: Request, tool: WcmTool) {
+  if (request.method !== 'POST')
+    return new Response(null, { status: 405, headers: { allow: 'POST' } })
+  return direct(ctx, request, tool)
+}
+
+/** `peer` is the socket address (`server.requestIP`); without it `/admin` answers 404, as from outside. */
+async function handleGateway(
+  ctx: GatewayContext,
+  request: Request,
+  peer?: string,
+): Promise<Response> {
+  const { pathname } = new URL(request.url)
+  if (pathname === '/health' && request.method === 'GET')
+    return Response.json({ ok: true })
+  if (pathname === '/ready' && request.method === 'GET')
+    return readyResponse(ctx)
+  if (ctx.oauth) {
+    const answer = await ctx.oauth.handle(request)
+    if (answer) return answer
+  }
+  if (pathname === '/catalog') return catalogResponse(ctx, request)
+  if (pathname === '/mcp') return mcpRoute(ctx, request)
+  const tool = WCM_MCP_TOOLS.find((t) => pathname === `/codemode/${t}`)
+  if (tool) return toolRoute(ctx, request, tool)
+  return (
+    (await ctx.admin.handle(request, peer)) ??
     new Response(null, { status: 404 })
+  )
+}
 
-  return { handler, adminHandler, catalog, tokens }
+/** The admin unix socket serves `/admin/*` and nothing else: agents never reach the gateway through it. */
+async function handleAdmin(
+  ctx: GatewayContext,
+  request: Request,
+): Promise<Response> {
+  return (
+    (await ctx.admin.handle(request, UNIX_PEER)) ??
+    new Response(null, { status: 404 })
+  )
 }
 
 export type Gateway = ReturnType<typeof createGateway>

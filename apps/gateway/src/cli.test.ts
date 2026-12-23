@@ -189,6 +189,23 @@ describe('catalog export / restore (#18 follow-up)', () => {
     ).toThrow(/admin scope belongs/)
   })
 
+  test('the CLI lists an empty catalog and reports usage on an unknown command', () => {
+    const env = { ...process.env, WCM_GATEWAY_DB: ':memory:' }
+    const cli = join(import.meta.dir, 'cli.ts')
+    const list = Bun.spawnSync([process.execPath, cli, 'catalog', 'list'], {
+      env,
+      cwd: import.meta.dir,
+    })
+    expect(list.exitCode).toBe(0)
+    expect(list.stdout.toString()).toBe('')
+    const bad = Bun.spawnSync([process.execPath, cli, 'nope'], {
+      env,
+      cwd: import.meta.dir,
+    })
+    expect(bad.exitCode).toBe(1)
+    expect(bad.stderr.toString()).toContain('usage: catalog publish|list')
+  })
+
   test('db backup (VACUUM INTO) opens as a working gateway database', () => {
     const dir = mkdtempSync(join(tmpdir(), 'codemode-backup-'))
     const out = join(dir, 'copy.sqlite')

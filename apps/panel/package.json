@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "bun scripts/dev.ts",
-    "dev:web": "vite",
+    "dev:web": "bun --bun vite",
     "dev:api": "bun --watch server/index.ts",
-    "build": "vite build",
+    "build": "bun --bun vite build",
     "start": "bun server/index.ts",
     "typecheck": "bun check -p ."
   },

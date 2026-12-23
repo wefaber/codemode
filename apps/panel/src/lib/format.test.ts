@@ -17,6 +17,8 @@ describe('panel formatting', () => {
     expect(relative(1_000, 2_000)).toBe('recién')
     expect(relative(0, 3 * 60_000)).toBe('hace 3 min')
     expect(relative(2 * 86_400_000, 0)).toBe('en 2 d')
+    expect(relative(0, 2 * 3_600_000)).toBe('hace 2 h')
+    expect(relative(0, 30_000)).toBe('hace 30 s')
   })
 
   test('budget tone', () => {
