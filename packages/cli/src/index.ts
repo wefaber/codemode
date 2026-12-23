@@ -4,7 +4,7 @@
  * For local agents (Claude Code) that cannot reach a remote MCP: `bunx @wefaber/codemode-cli --url https://host`.
  * The token comes from `--token` or `WCM_TOKEN`.
  */
-import { handleRpc, type RpcRequest } from '@wefaber/codemode-mcp'
+import { serveRpc } from '@wefaber/codemode-mcp'
 
 export type StdioOptions = {
   url: string
@@ -48,40 +48,12 @@ export async function runStdio(opts: StdioOptions): Promise<void> {
     }
   }
 
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const handleLine = async (line: string) => {
-    if (line.trim() === '') return
-    let message: RpcRequest
-    try {
-      message = JSON.parse(line) as RpcRequest
-    } catch {
-      opts.write(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: 'Invalid JSON' },
-        }),
-      )
-      return
-    }
-    const reply = await handleRpc(message, info, forward)
-    if (reply) opts.write(JSON.stringify(reply))
-  }
-
-  for await (const chunk of opts.input) {
-    buffer +=
-      typeof chunk === 'string'
-        ? chunk
-        : decoder.decode(chunk, { stream: true })
-    let at = buffer.indexOf('\n')
-    while (at >= 0) {
-      await handleLine(buffer.slice(0, at))
-      buffer = buffer.slice(at + 1)
-      at = buffer.indexOf('\n')
-    }
-  }
-  await handleLine(buffer)
+  await serveRpc({
+    input: opts.input,
+    write: opts.write,
+    info,
+    runTool: forward,
+  })
 }
 
 if (import.meta.main) {

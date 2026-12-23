@@ -60,7 +60,7 @@
     },
     "packages/cli": {
       "name": "@wefaber/codemode-cli",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "bin": {
         "codemode-cli": "./src/index.ts",
       },
@@ -71,7 +71,7 @@
     },
     "packages/core": {
       "name": "@wefaber/codemode",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "bin": {
         "wcm": "./src/bin.ts",
       },
@@ -81,7 +81,7 @@
     },
     "packages/from-mcp": {
       "name": "@wefaber/codemode-from-mcp",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "bin": {
         "codemode-wrap": "./src/bin.ts",
       },
@@ -93,7 +93,7 @@
     },
     "packages/mcp": {
       "name": "@wefaber/codemode-mcp",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "dependencies": {
         "@wefaber/codemode": "workspace:*",
       },

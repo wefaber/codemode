@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Registry } from './registry.ts'
+import type { Registry } from './types.ts'
 import { buildSpec, renderDts } from './spec.ts'
 
 export const OUT_SPEC = 'spec.json'

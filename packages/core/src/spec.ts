@@ -1,5 +1,6 @@
 import type { TSchema } from '@sinclair/typebox'
-import { allows, type Registry } from './registry.ts'
+import { allows } from './registry.ts'
+import type { Registry } from './types.ts'
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
 type Schema = { [k: string]: Json }

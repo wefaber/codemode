@@ -72,6 +72,73 @@ export function unwrap(result: unknown): unknown {
   }
 }
 
+const toolCall =
+  (
+    server: string,
+    method: string,
+    scope: Level,
+    allowed: boolean,
+    tool: McpTool,
+    client: McpClient,
+  ) =>
+  async (args: unknown) => {
+    if (!allowed)
+      throw new OpError(
+        'FORBIDDEN',
+        `${server}.${method} needs "${scope}" access`,
+      )
+    try {
+      return unwrap(await client.callTool(tool.name, args))
+    } catch (err) {
+      if (err instanceof OpError) throw err
+      throw new OpError(
+        'PRODUCT_UNAVAILABLE',
+        err instanceof Error ? err.message : String(err),
+      )
+    }
+  }
+
+const collectServer = async (
+  name: string,
+  upstream: Upstream,
+  servers: Set<string>,
+  ops: WrappedOp[],
+  host: HostApi,
+  failed: Record<string, string>,
+) => {
+  const server = identifier(name, servers)
+  let tools: McpTool[]
+  try {
+    tools = await upstream.client.listTools()
+  } catch (err) {
+    failed[server] = err instanceof Error ? err.message : String(err)
+    return
+  }
+  const namespace: HostApi = (host[server] = {})
+  const taken = new Set<string>()
+  for (const tool of tools) {
+    const method = identifier(tool.name, taken)
+    const scope = levelOf(tool)
+    const allowed = RANK[scope] <= RANK[upstream.access ?? 'write']
+    if (allowed)
+      ops.push({
+        id: `${server}.${method}`,
+        scope,
+        summary: tool.description ?? '',
+        input: tool.inputSchema ?? {},
+        output: tool.outputSchema,
+      })
+    namespace[method] = toolCall(
+      server,
+      method,
+      scope,
+      allowed,
+      tool,
+      upstream.client,
+    )
+  }
+}
+
 /** Reads the tools of every upstream and returns `search` and `execute` over them. */
 export async function fromMcp(
   upstreams: Record<string, Upstream>,
@@ -83,47 +150,9 @@ export async function fromMcp(
   const servers = new Set<string>()
 
   await Promise.all(
-    Object.entries(upstreams).map(async ([name, upstream]) => {
-      const server = identifier(name, servers)
-      let tools: McpTool[]
-      try {
-        tools = await upstream.client.listTools()
-      } catch (err) {
-        failed[server] = err instanceof Error ? err.message : String(err)
-        return
-      }
-      const namespace: HostApi = (host[server] = {})
-      const taken = new Set<string>()
-      for (const tool of tools) {
-        const method = identifier(tool.name, taken)
-        const scope = levelOf(tool)
-        const allowed = RANK[scope] <= RANK[upstream.access ?? 'write']
-        if (allowed)
-          ops.push({
-            id: `${server}.${method}`,
-            scope,
-            summary: tool.description ?? '',
-            input: tool.inputSchema ?? {},
-            output: tool.outputSchema,
-          })
-        namespace[method] = async (args: unknown) => {
-          if (!allowed)
-            throw new OpError(
-              'FORBIDDEN',
-              `${server}.${method} needs "${scope}" access`,
-            )
-          try {
-            return unwrap(await upstream.client.callTool(tool.name, args))
-          } catch (err) {
-            if (err instanceof OpError) throw err
-            throw new OpError(
-              'PRODUCT_UNAVAILABLE',
-              err instanceof Error ? err.message : String(err),
-            )
-          }
-        }
-      }
-    }),
+    Object.entries(upstreams).map(([name, upstream]) =>
+      collectServer(name, upstream, servers, ops, host, failed),
+    ),
   )
   ops.sort((a, b) => a.id.localeCompare(b.id))
 

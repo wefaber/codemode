@@ -2,6 +2,14 @@ import SchemaBuilder from '@pothos/core'
 import { GraphQLError } from 'graphql'
 import type { Person } from './access.ts'
 import type { GatewayClient } from './gateway.ts'
+import type { Health, Probe } from '../src/lib/api/health.ts'
+import type { Op, Product, ProductOps } from '../src/lib/api/catalog.ts'
+import type { BudgetToken, Budgets, Token } from '../src/lib/api/tokens.ts'
+import type {
+  Run as BaseRun,
+  RunStats as Stats,
+  Runs as BaseRuns,
+} from '../src/lib/api/runs.ts'
 
 /**
  * The panel's API. Every field is one call to the gateway's `/admin/*`; the panel keeps no state of its own, so the
@@ -25,96 +33,8 @@ const fail = (code: string, message: string): never => {
   throw new GraphQLError(message, { extensions: { code } })
 }
 
-type Probe = {
-  ok: boolean
-  status: number | null
-  ms: number
-  error: string | null
-}
-type Health = {
-  gateway: {
-    ok: boolean
-    version: string
-    startedAt: number
-    uptimeMs: number
-    db: boolean
-    products: number
-  }
-  products: {
-    product: string
-    url: string
-    version: string
-    health: Probe
-    ready: Probe
-  }[]
-  checkedAt: number
-}
-type Product = {
-  product: string
-  version: string
-  major: number
-  url: string
-  ops: number
-}
-type Op = { id: string; scope: string; summary: string }
-type ProductOps = { product: string; version: string; ops: Op[] }
-type Token = {
-  hash: string
-  label: string
-  scopes: string[]
-  expiresAt: number | null
-  expired: boolean
-  revoked: boolean
-  createdAt: number
-  lastUsedAt: number | null
-  callsPerMinute: number | null
-  bytesPerDay: number | null
-  ingress: string | null
-}
-type Stats = {
-  runs: number
-  errors: number
-  errorRate: number
-  p50: number | null
-  p95: number | null
-}
-type Run = {
-  runId: string
-  createdAt: number
-  kind: string
-  products: string[]
-  token: { hash: string; label: string | null }
-  ops: string[]
-  calls: number
-  ms: number
-  resultBytes: number
-  truncated: boolean
-  errorCode: string | null
-  via: string
-}
-type Runs = {
-  window: { hours: number }
-  stats: Stats
-  products: (Stats & { product: string })[]
-  errorCodes: string[]
-  runs: Run[]
-}
-type BudgetToken = {
-  hash: string
-  label: string
-  expired: boolean
-  callsThisMinute: number
-  callsPerMinute: number
-  bytesToday: number
-  bytesPerDay: number
-  bytesLeft: number
-}
-type Budgets = {
-  limits: { runsPerMinute: number; callsPerMinute: number; bytesPerDay: number }
-  day: string
-  resetsAt: number
-  tokens: BudgetToken[]
-}
+type Run = BaseRun & { via: string }
+type Runs = Omit<BaseRuns, 'runs'> & { runs: Run[] }
 type Published = Product & { previous: string | null }
 
 const ProbeRef = builder.objectRef<Probe>('Probe').implement({

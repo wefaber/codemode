@@ -2,6 +2,7 @@ import type { Static, TObject, TSchema } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import { codeOf, OpError } from './errors.ts'
 import type { HostApi } from './sandbox.ts'
+import type { HostHooks, Level, Op, Registry, Scope } from './types.ts'
 
 /** Base verbs of SPEC R4. Anything else needs `verbException`. */
 export const BASE_VERBS = [
@@ -30,9 +31,6 @@ const ID = /^[a-z]+\.[a-z]+\.[a-z][a-zA-Z]*$/
 const PRODUCT = /^[a-z]+$/
 const SEMVER = /^\d+\.\d+\.\d+$/
 
-export type Level = 'read' | 'write' | 'admin'
-export type Scope = `${string}:${Level}`
-
 const RANK: Record<Level, number> = { read: 1, write: 2, admin: 3 }
 
 /**
@@ -50,18 +48,6 @@ export function allows(granted: readonly string[], required: Scope): boolean {
       RANK[l as Level] >= RANK[level]
     )
   })
-}
-
-export type Op<Ctx = unknown> = {
-  /** `product.resource.verb`. */
-  id: string
-  scope: Scope
-  summary: string
-  input: TObject
-  output: TSchema
-  /** Why the verb is outside the base set (SPEC R4). Published in `spec.json`. */
-  verbException?: string
-  handler(ctx: Ctx, input: never): unknown
 }
 
 /**
@@ -100,56 +86,34 @@ export function defineOp<Ctx, I extends TObject, O extends TSchema>(def: {
   return def as unknown as Op<Ctx>
 }
 
-export type HostHooks = {
-  /** Called once per operation the code invokes (audit). */
-  onCall?(id: string): void
-  /** Called with a non-domain error; the code only sees a generic HOST_ERROR (SPEC R12). */
-  onError?(err: unknown, id: string): void
+const validateRegistry = (product: string, version: string) => {
+  if (!PRODUCT.test(product)) throw new Error(`Invalid product "${product}"`)
+  if (!SEMVER.test(version))
+    throw new Error(`Invalid version "${version}": expected semver`)
 }
 
-export type Registry<Ctx = unknown> = {
-  product: string
-  /** semver of the product API (SPEC R8). */
-  version: string
-  ops: readonly Op<Ctx>[]
-  /** Named schemas (with `$id`) the generator emits once and references by name. */
-  types: readonly TSchema[]
-  get(id: string): Op<Ctx> | undefined
-  /** The operations a token with `scopes` can see. The rest do not exist for it. */
-  visible(scopes: readonly string[]): Op<Ctx>[]
-  /** Validates `args` against the op schema and runs the handler. */
-  call(
-    scopes: readonly string[],
-    ctx: Ctx,
-    id: string,
-    args: unknown,
-  ): Promise<unknown>
-  /** The `codemode.<product>.<resource>.<verb>` namespace for one run, already scoped and authenticated. */
-  host(scopes: readonly string[], ctx: Ctx, hooks?: HostHooks): HostApi
-}
-
-export function createRegistry<Ctx>(def: {
-  product: string
-  version: string
-  types?: readonly TSchema[]
-  ops: readonly Op<Ctx>[]
-}): Registry<Ctx> {
-  if (!PRODUCT.test(def.product))
-    throw new Error(`Invalid product "${def.product}"`)
-  if (!SEMVER.test(def.version))
-    throw new Error(`Invalid version "${def.version}": expected semver`)
+const indexOps = <Ctx>(
+  product: string,
+  ops: readonly Op<Ctx>[],
+): Map<string, Op<Ctx>> => {
   const byId = new Map<string, Op<Ctx>>()
-  for (const op of def.ops) {
-    if (!op.id.startsWith(`${def.product}.`))
-      throw new Error(`${op.id}: does not belong to product "${def.product}"`)
+  for (const op of ops) {
+    if (!op.id.startsWith(`${product}.`))
+      throw new Error(`${op.id}: does not belong to product "${product}"`)
     if (byId.has(op.id)) throw new Error(`Duplicate op id "${op.id}"`)
     byId.set(op.id, op)
   }
+  return byId
+}
 
-  const visible = (scopes: readonly string[]) =>
-    def.ops.filter((op) => allows(scopes, op.scope))
+const visibleFor =
+  <Ctx>(ops: readonly Op<Ctx>[]) =>
+  (scopes: readonly string[]) =>
+    ops.filter((op) => allows(scopes, op.scope))
 
-  const call: Registry<Ctx>['call'] = async (scopes, ctx, id, args) => {
+const callFor =
+  <Ctx>(byId: Map<string, Op<Ctx>>): Registry<Ctx>['call'] =>
+  async (scopes, ctx, id, args) => {
     const op = byId.get(id)
     if (!op || !allows(scopes, op.scope))
       throw new OpError('FORBIDDEN', `Operation ${id} is not available`)
@@ -164,36 +128,73 @@ export function createRegistry<Ctx>(def: {
     return await op.handler(ctx, input as never)
   }
 
+function bindOp<Ctx>(
+  bucket: HostApi,
+  part: string,
+  op: Op<Ctx>,
+  inScope: boolean,
+  scopes: readonly string[],
+  ctx: Ctx,
+  call: Registry<Ctx>['call'],
+  hooks: HostHooks,
+) {
+  bucket[part] = async (...args: unknown[]) => {
+    if (inScope) hooks.onCall?.(op.id)
+    try {
+      return await call(scopes, ctx, op.id, args[0])
+    } catch (err) {
+      if (codeOf(err)) throw err
+      hooks.onError?.(err, op.id)
+      throw new OpError('HOST_ERROR', 'Internal error')
+    }
+  }
+}
+
+const hostFor =
+  <Ctx>(
+    ops: readonly Op<Ctx>[],
+    call: Registry<Ctx>['call'],
+  ): Registry<Ctx>['host'] =>
+  (scopes, ctx, hooks: HostHooks = {}) => {
+    const api: HostApi = {}
+    // Every op gets a function, in or out of scope: one outside the token's scopes throws FORBIDDEN (R5) instead of
+    // being "not a function" (CODE_ERROR). `search` still lists only `visible(scopes)`.
+    for (const op of ops) {
+      const path = op.id.split('.')
+      let bucket = api
+      for (const part of path.slice(0, -1))
+        bucket = (bucket[part] ??= {}) as HostApi
+      bindOp(
+        bucket,
+        path.at(-1)!,
+        op,
+        allows(scopes, op.scope),
+        scopes,
+        ctx,
+        call,
+        hooks,
+      )
+    }
+    return api
+  }
+
+export function createRegistry<Ctx>(def: {
+  product: string
+  version: string
+  types?: readonly TSchema[]
+  ops: readonly Op<Ctx>[]
+}): Registry<Ctx> {
+  validateRegistry(def.product, def.version)
+  const byId = indexOps(def.product, def.ops)
+  const call = callFor(byId)
   return {
     product: def.product,
     version: def.version,
     ops: def.ops,
     types: def.types ?? [],
     get: (id) => byId.get(id),
-    visible,
+    visible: visibleFor(def.ops),
     call,
-    host(scopes, ctx, hooks = {}) {
-      const api: HostApi = {}
-      // Every op gets a function, in or out of scope: one outside the token's scopes throws FORBIDDEN (R5) instead of
-      // being "not a function" (CODE_ERROR). `search` still lists only `visible(scopes)`.
-      for (const op of def.ops) {
-        const path = op.id.split('.')
-        let bucket = api
-        for (const part of path.slice(0, -1))
-          bucket = (bucket[part] ??= {}) as HostApi
-        const inScope = allows(scopes, op.scope)
-        bucket[path.at(-1)!] = async (...args: unknown[]) => {
-          if (inScope) hooks.onCall?.(op.id)
-          try {
-            return await call(scopes, ctx, op.id, args[0])
-          } catch (err) {
-            if (codeOf(err)) throw err
-            hooks.onError?.(err, op.id)
-            throw new OpError('HOST_ERROR', 'Internal error')
-          }
-        }
-      }
-      return api
-    },
+    host: hostFor(def.ops, call),
   }
 }

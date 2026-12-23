@@ -6,7 +6,7 @@
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { staleGenerated, writeGenerated } from './gen.ts'
-import type { Registry } from './registry.ts'
+import type { Registry } from './types.ts'
 
 const [command, ...rest] = process.argv.slice(2)
 const flag = (name: string) => {

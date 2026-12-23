@@ -1,4 +1,5 @@
 export { createWcmHandler, type WcmHandlerOptions } from './handler.ts'
+export { errorResponse, outcomeStatus } from './http.ts'
 export {
   MAX_SKEW_MS,
   signIdentity,
@@ -28,3 +29,4 @@ export {
   type Principal,
   type RunEnv,
 } from './run.ts'
+export { serveRpc, type ServeRpcOptions } from './stdio.ts'

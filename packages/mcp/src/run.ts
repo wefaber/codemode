@@ -76,6 +76,95 @@ const rejected = (
   ms: 0,
 })
 
+const invalidCode = (code: string): Rejected | null => {
+  if (code.length === 0) return rejected('VALIDATION', 'Missing code to run')
+  if (code.length > MAX_CODE_CHARS)
+    return rejected(
+      'VALIDATION',
+      `Code is limited to ${MAX_CODE_CHARS / 1024} KB`,
+    )
+  return null
+}
+
+const sandboxOutcome = async <Ctx>(
+  env: RunEnv<Ctx>,
+  principal: Principal<Ctx>,
+  kind: WcmTool,
+  code: string,
+  ops: string[],
+): Promise<CodeOutcome> => {
+  if (kind === 'search')
+    return env.sandbox.run({
+      code,
+      host: {},
+      data: {
+        spec: buildSpec(env.registry as Registry<never>, {
+          scopes: principal.scopes,
+        }),
+      },
+      limits: env.limits,
+    })
+  return env.sandbox.run({
+    code,
+    name: 'codemode',
+    host: env.registry.host(principal.scopes, principal.ctx, {
+      onCall: (id) => ops.push(id),
+      onError: (err, id) => env.onError?.(err, id),
+    }),
+    aliases: env.aliases,
+    limits: env.limits,
+  })
+}
+
+const execute = async <Ctx>(
+  env: RunEnv<Ctx>,
+  principal: Principal<Ctx>,
+  kind: WcmTool,
+  code: string,
+  ops: string[],
+): Promise<CodeOutcome> => {
+  const invalid = invalidCode(code)
+  if (invalid) return invalid
+  const acquired = env.limiter.acquire(principal.tokenId)
+  if (!acquired.ok) return rejected('RATE_LIMITED', acquired.message)
+  try {
+    return await sandboxOutcome(env, principal, kind, code, ops)
+  } finally {
+    acquired.slot.release()
+  }
+}
+
+const recordAudit = async <Ctx>(
+  env: RunEnv<Ctx>,
+  principal: Principal<Ctx>,
+  kind: WcmTool,
+  outcome: CodeOutcome,
+  ops: string[],
+) => {
+  if (!env.audit) return
+  const row: AuditRow = {
+    runId: env.newRunId?.() ?? crypto.randomUUID(),
+    product: env.registry.product,
+    tokenId: principal.tokenId,
+    agentLabel: principal.label ?? null,
+    kind,
+    ops,
+    calls: outcome.calls,
+    ms: outcome.ms,
+    resultBytes: outcome.ok ? outcome.result.length : 0,
+    truncated: outcome.ok ? outcome.truncated : false,
+    errorCode: outcome.ok ? null : outcome.error.code,
+    specVersion: env.registry.version,
+    via: 'direct',
+    createdAt: (env.now ?? Date.now)(),
+  }
+  try {
+    await env.audit(row)
+  } catch (err) {
+    env.onError?.(err, 'audit')
+  }
+}
+
 /**
  * `search` runs the code over `spec` (the API as data, with no access to anything); `execute` runs it with
  * `codemode.<product>.*` bound to the token's scopes and context. Both live in the sandbox adapter (SPEC §5).
@@ -87,68 +176,8 @@ export async function runCode<Ctx>(
   code: string,
 ): Promise<CodeOutcome> {
   const ops: string[] = []
-  let outcome: CodeOutcome
-  if (code.length === 0) outcome = rejected('VALIDATION', 'Missing code to run')
-  else if (code.length > MAX_CODE_CHARS)
-    outcome = rejected(
-      'VALIDATION',
-      `Code is limited to ${MAX_CODE_CHARS / 1024} KB`,
-    )
-  else {
-    const acquired = env.limiter.acquire(principal.tokenId)
-    if (!acquired.ok) outcome = rejected('RATE_LIMITED', acquired.message)
-    else {
-      try {
-        outcome =
-          kind === 'search'
-            ? await env.sandbox.run({
-                code,
-                host: {},
-                data: {
-                  spec: buildSpec(env.registry as Registry<never>, {
-                    scopes: principal.scopes,
-                  }),
-                },
-                limits: env.limits,
-              })
-            : await env.sandbox.run({
-                code,
-                name: 'codemode',
-                host: env.registry.host(principal.scopes, principal.ctx, {
-                  onCall: (id) => ops.push(id),
-                  onError: (err, id) => env.onError?.(err, id),
-                }),
-                aliases: env.aliases,
-                limits: env.limits,
-              })
-      } finally {
-        acquired.slot.release()
-      }
-    }
-  }
-  if (env.audit) {
-    const row: AuditRow = {
-      runId: env.newRunId?.() ?? crypto.randomUUID(),
-      product: env.registry.product,
-      tokenId: principal.tokenId,
-      agentLabel: principal.label ?? null,
-      kind,
-      ops,
-      calls: outcome.calls,
-      ms: outcome.ms,
-      resultBytes: outcome.ok ? outcome.result.length : 0,
-      truncated: outcome.ok ? outcome.truncated : false,
-      errorCode: outcome.ok ? null : outcome.error.code,
-      specVersion: env.registry.version,
-      via: 'direct',
-      createdAt: (env.now ?? Date.now)(),
-    }
-    try {
-      await env.audit(row)
-    } catch (err) {
-      env.onError?.(err, 'audit')
-    }
-  }
+  const outcome = await execute(env, principal, kind, code, ops)
+  await recordAudit(env, principal, kind, outcome, ops)
   return outcome
 }
 

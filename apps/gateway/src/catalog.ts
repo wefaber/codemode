@@ -41,38 +41,148 @@ export const majorOf = (version: string): number | null => {
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
+const validateProduct = (product: unknown): string => {
+  if (typeof product !== 'string' || !PRODUCT.test(product))
+    throw new Error('spec.product must be lowercase letters only')
+  return product
+}
+
+const validateVersion = (version: unknown): string => {
+  if (typeof version !== 'string' || majorOf(version) === null)
+    throw new Error('spec.version must be semver (x.y.z)')
+  return version
+}
+
+const validateOp = (op: unknown, product: string, seen: Set<string>): void => {
+  if (!isObject(op)) throw new Error('every op must be an object')
+  const { id, scope, summary } = op
+  if (typeof id !== 'string' || !OP_ID.test(id))
+    throw new Error(`invalid op id ${JSON.stringify(id)}`)
+  if (!id.startsWith(`${product}.`))
+    throw new Error(`${id} does not belong to product "${product}"`)
+  if (seen.has(id)) throw new Error(`duplicate op ${id}`)
+  seen.add(id)
+  if (
+    typeof scope !== 'string' ||
+    !SCOPE.test(scope) ||
+    scope.split(':')[0] !== product
+  )
+    throw new Error(`${id}: invalid scope ${JSON.stringify(scope)}`)
+  if (typeof summary !== 'string') throw new Error(`${id}: missing summary`)
+  if (!isObject(op.input) || !isObject(op.output))
+    throw new Error(`${id}: input and output must be schemas`)
+}
+
 /** Checks a published `spec.json`: the gateway builds code and routes from it, so a bad one must not get in. */
 export function parseSpec(raw: unknown): Spec {
   if (!isObject(raw)) throw new Error('spec must be an object')
   const { product, version, ops, types } = raw
-  if (typeof product !== 'string' || !PRODUCT.test(product))
-    throw new Error('spec.product must be lowercase letters only')
-  if (typeof version !== 'string' || majorOf(version) === null)
-    throw new Error('spec.version must be semver (x.y.z)')
+  const name = validateProduct(product)
+  validateVersion(version)
   if (!Array.isArray(ops) || ops.length === 0)
     throw new Error('spec.ops must be a non-empty array')
   const seen = new Set<string>()
-  for (const op of ops) {
-    if (!isObject(op)) throw new Error('every op must be an object')
-    const { id, scope, summary } = op
-    if (typeof id !== 'string' || !OP_ID.test(id))
-      throw new Error(`invalid op id ${JSON.stringify(id)}`)
-    if (!id.startsWith(`${product}.`))
-      throw new Error(`${id} does not belong to product "${product}"`)
-    if (seen.has(id)) throw new Error(`duplicate op ${id}`)
-    seen.add(id)
-    if (
-      typeof scope !== 'string' ||
-      !SCOPE.test(scope) ||
-      scope.split(':')[0] !== product
-    )
-      throw new Error(`${id}: invalid scope ${JSON.stringify(scope)}`)
-    if (typeof summary !== 'string') throw new Error(`${id}: missing summary`)
-    if (!isObject(op.input) || !isObject(op.output))
-      throw new Error(`${id}: input and output must be schemas`)
-  }
+  for (const op of ops) validateOp(op, name, seen)
   if (!isObject(types)) throw new Error('spec.types must be an object')
   return raw as unknown as Spec
+}
+
+const unixSocketParts = (parsed: URL): boolean[] => [
+  parsed.protocol === 'http:',
+  parsed.hostname === 'unix',
+  parsed.username === '',
+  parsed.password === '',
+  parsed.port === '',
+  parsed.search === '',
+  parsed.hash === '',
+  parsed.pathname.startsWith('/'),
+  parsed.pathname.endsWith('.sock'),
+  !parsed.pathname.includes(':'),
+]
+
+const isUnixSocket = (parsed: URL) => unixSocketParts(parsed).every(Boolean)
+const isHttp = (parsed: URL) => ['http:', 'https:'].includes(parsed.protocol)
+
+const validateUrl = (url: string): URL => {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error(`invalid url "${url}"`)
+  }
+  // A `unix` host only ever means the socket form above; anything else on that host is rejected, not
+  // silently kept as a plain http URL.
+  if (!isHttp(parsed) || (parsed.hostname === 'unix' && !isUnixSocket(parsed)))
+    throw new Error('url must be http(s) or http://unix:/<socket>.sock')
+  return parsed
+}
+
+const toEntry = (row: Row): ProductEntry => ({
+  product: row.product,
+  major: row.major,
+  version: row.version,
+  url: row.url,
+  spec: JSON.parse(row.spec) as Spec,
+})
+
+type Statements = {
+  upsert: ReturnType<Database['prepare']>
+  one: ReturnType<Database['prepare']>
+  now: () => number
+}
+
+/**
+ * Publishes (or updates) a product. A different major than the one on record is refused unless `acceptMajor`:
+ * agents code against the old shape (SPEC R8, §10).
+ */
+const publishProduct = (
+  statements: Statements,
+  raw: unknown,
+  url: string,
+  opts: { acceptMajor?: boolean } = {},
+): ProductEntry => {
+  const spec = parseSpec(raw)
+  validateUrl(url)
+  const major = majorOf(spec.version)!
+  const known = statements.one.get(spec.product) as Row | null
+  if (known && known.major !== major && !opts.acceptMajor)
+    throw new Error(
+      `SPEC_MISMATCH: ${spec.product} is on major ${known.major}, this spec is ${spec.version}; pass --accept-major`,
+    )
+  statements.upsert.run(
+    spec.product,
+    major,
+    spec.version,
+    url.replace(/\/+$/, ''),
+    JSON.stringify(spec),
+    statements.now(),
+  )
+  return toEntry(statements.one.get(spec.product) as Row)
+}
+
+const visibleOps = (
+  list: () => ProductEntry[],
+  scopes: readonly string[],
+): { product: ProductEntry; op: SpecOp }[] =>
+  list().flatMap((product) =>
+    product.spec.ops
+      .filter((op) => allows(scopes, op.scope as Scope))
+      .map((op) => ({ product, op })),
+  )
+
+const visibleSpec = (
+  list: () => ProductEntry[],
+  scopes: readonly string[],
+): CatalogSpec => {
+  const spec: CatalogSpec = { products: {}, ops: [] }
+  for (const { product, op } of visibleOps(list, scopes)) {
+    spec.products[product.product] ??= {
+      version: product.version,
+      types: product.spec.types,
+    }
+    spec.ops.push(op)
+  }
+  return spec
 }
 
 export function createCatalog(db: Database, now: () => number = Date.now) {
@@ -87,91 +197,23 @@ export function createCatalog(db: Database, now: () => number = Date.now) {
   const all = db.prepare<Row, []>(
     'SELECT product, major, version, url, spec FROM products ORDER BY product',
   )
-  const entry = (row: Row): ProductEntry => ({
-    product: row.product,
-    major: row.major,
-    version: row.version,
-    url: row.url,
-    spec: JSON.parse(row.spec) as Spec,
-  })
-
-  const list = () => all.all().map(entry)
-
-  /** The operations a token with `scopes` can see, each with the product that serves it. */
-  const visible = (scopes: readonly string[]) =>
-    list().flatMap((product) =>
-      product.spec.ops
-        .filter((op) => allows(scopes, op.scope as Scope))
-        .map((op) => ({ product, op })),
-    )
+  const list = () => all.all().map(toEntry)
+  const visible = (scopes: readonly string[]) => visibleOps(list, scopes)
+  const statements: Statements = { upsert, one, now }
 
   return {
-    /**
-     * Publishes (or updates) a product. A different major than the one on record is refused unless `acceptMajor`:
-     * agents code against the old shape (SPEC R8, §10).
-     */
-    publish(
+    publish: (
       raw: unknown,
       url: string,
       opts: { acceptMajor?: boolean } = {},
-    ): ProductEntry {
-      const spec = parseSpec(raw)
-      let parsed: URL
-      try {
-        parsed = new URL(url)
-      } catch {
-        throw new Error(`invalid url "${url}"`)
-      }
-      const unixSocket =
-        parsed.protocol === 'http:' &&
-        parsed.hostname === 'unix' &&
-        parsed.username === '' &&
-        parsed.password === '' &&
-        parsed.port === '' &&
-        parsed.search === '' &&
-        parsed.hash === '' &&
-        parsed.pathname.startsWith('/') &&
-        parsed.pathname.endsWith('.sock') &&
-        !parsed.pathname.includes(':')
-      const httpUrl =
-        parsed.protocol === 'http:' || parsed.protocol === 'https:'
-      // A `unix` host only ever means the socket form above; anything else on that host is rejected, not
-      // silently kept as a plain http URL.
-      if (!httpUrl || (parsed.hostname === 'unix' && !unixSocket))
-        throw new Error('url must be http(s) or http://unix:/<socket>.sock')
-      const major = majorOf(spec.version)!
-      const known = one.get(spec.product)
-      if (known && known.major !== major && !opts.acceptMajor)
-        throw new Error(
-          `SPEC_MISMATCH: ${spec.product} is on major ${known.major}, this spec is ${spec.version}; pass --accept-major`,
-        )
-      upsert.run(
-        spec.product,
-        major,
-        spec.version,
-        url.replace(/\/+$/, ''),
-        JSON.stringify(spec),
-        now(),
-      )
-      return entry(one.get(spec.product)!)
-    },
+    ) => publishProduct(statements, raw, url, opts),
     get: (product: string) => {
       const row = one.get(product)
-      return row ? entry(row) : undefined
+      return row ? toEntry(row) : undefined
     },
     list,
     visible,
-    visibleSpec(scopes: readonly string[]): CatalogSpec {
-      const spec: CatalogSpec = { products: {}, ops: [] }
-      for (const { product, op } of visible(scopes)) {
-        spec.products[product.product] ??= {
-          version: product.version,
-          types: product.spec.types,
-        }
-        spec.ops.push(op)
-      }
-      return spec
-    },
+    visibleSpec: (scopes: readonly string[]) => visibleSpec(list, scopes),
   }
 }
 
