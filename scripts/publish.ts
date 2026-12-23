@@ -116,6 +116,15 @@ for (const dir of dirs) {
       dir,
       interactive,
     )
+    // npm stages a publish and promotes it once a maintainer approves it, so a version another run already staged is
+    // still missing from `npm view` and publishing it again answers 409. Not a failure: it is waiting for approval.
+    if (
+      pub.code !== 0 &&
+      /Cannot publish over previously staged version/i.test(pub.text)
+    ) {
+      console.log(`skip ${spec} (already staged, awaiting approval)`)
+      continue
+    }
     if (pub.code !== 0)
       throw new Error(pub.text || `npm publish exited ${pub.code}`)
     console.log(`published ${spec}`)
