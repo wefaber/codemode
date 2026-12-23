@@ -21,7 +21,8 @@ export async function connectAll(servers: Record<string, ConfiguredServer>) {
           close() {},
         }
       }
-      upstreams[name] = { client, access: config.access }
+      const { access, unannotated, tools } = config
+      upstreams[name] = { client, access, unannotated, tools }
     }),
   )
   const wrapped = await fromMcp(upstreams)
@@ -39,7 +40,7 @@ export async function runWrap(opts: {
     instructions: `Tools of these MCP servers through Code Mode: ${names}. Find operations with \`search\`, then call them from \`execute\` as \`codemode.<server>.<tool>(args)\`.`,
     descriptions: {
       search:
-        'Runs JavaScript over `spec` ({ ops: [{ id: "server.tool", scope, summary, input, output }], failed }) and returns what the code returns. Filter `spec.ops` and return only what you need.',
+        'Runs JavaScript over `spec` ({ ops: [{ id: "server.tool", scope, summary, input, output }], hidden: [{ id, scope, access }] (above the access of its server), failed }) and returns what the code returns. Filter `spec.ops` and return only what you need.',
       execute:
         'Runs JavaScript with `codemode.<server>.<tool>(args)` (async). Chain several calls in one run and return only what matters.',
     },

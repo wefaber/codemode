@@ -5,5 +5,11 @@ export {
   type ServerConfig,
 } from './client.ts'
 export { parseConfig, type ConfiguredServer } from './config.ts'
-export { fromMcp, unwrap, type Upstream, type WrappedOp } from './from-mcp.ts'
+export {
+  fromMcp,
+  unwrap,
+  type HiddenOp,
+  type Upstream,
+  type WrappedOp,
+} from './from-mcp.ts'
 export { connectAll, runWrap } from './wrap.ts'

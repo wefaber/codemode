@@ -31,6 +31,8 @@ if (args.includes('--report')) {
         tools: wrapped.ops.length,
         direct,
         wrapped: ours,
+        hidden: wrapped.hidden.map((op) => op.id),
+        unannotated: wrapped.unannotated,
         failed: wrapped.failed,
       },
       null,
