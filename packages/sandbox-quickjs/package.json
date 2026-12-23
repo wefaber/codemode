@@ -1,7 +1,15 @@
 {
   "name": "@wefaber/codemode-sandbox-quickjs",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "WeFaber Code Mode sandbox adapter: QuickJS (wasm) in a terminable Bun Worker",
+  "keywords": [
+    "wefaber",
+    "code-mode",
+    "sandbox",
+    "quickjs",
+    "wasm",
+    "bun"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

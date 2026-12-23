@@ -1,7 +1,16 @@
 {
   "name": "@wefaber/codemode-cli",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "stdio MCP bridge for WeFaber Code Mode: forwards search and execute to /codemode/*",
+  "keywords": [
+    "wefaber",
+    "mcp",
+    "model-context-protocol",
+    "code-mode",
+    "stdio",
+    "cli",
+    "ai-agents"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

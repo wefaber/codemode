@@ -60,7 +60,7 @@
     },
     "packages/cli": {
       "name": "@wefaber/codemode-cli",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "bin": {
         "codemode-cli": "./src/index.ts",
       },
@@ -71,7 +71,7 @@
     },
     "packages/core": {
       "name": "@wefaber/codemode",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "bin": {
         "wcm": "./src/bin.ts",
       },
@@ -93,14 +93,14 @@
     },
     "packages/mcp": {
       "name": "@wefaber/codemode-mcp",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "dependencies": {
         "@wefaber/codemode": "workspace:*",
       },
     },
     "packages/sandbox-quickjs": {
       "name": "@wefaber/codemode-sandbox-quickjs",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "dependencies": {
         "@wefaber/codemode": "workspace:*",
         "quickjs-emscripten": "^0.32.0",
