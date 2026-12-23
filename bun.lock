@@ -81,7 +81,7 @@
     },
     "packages/from-mcp": {
       "name": "@wefaber/codemode-from-mcp",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "bin": {
         "codemode-wrap": "./src/bin.ts",
       },

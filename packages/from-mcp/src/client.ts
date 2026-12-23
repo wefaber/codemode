@@ -83,6 +83,11 @@ function stdioTransport(
     { resolve: (r: Reply) => void; reject: (e: Error) => void }
   >()
   let dead = false
+  // stderr stays out of the message: it may carry secrets and this text reaches the model.
+  const exited = async () =>
+    new Error(
+      `MCP server exited with code ${await proc.exited} (\`${config.command}\`: run it by hand to see why)`,
+    )
   const write = (message: unknown) => {
     proc.stdin.write(`${JSON.stringify(message)}\n`)
     proc.stdin.flush()
@@ -104,12 +109,13 @@ function stdioTransport(
       pending.get(msg.id)?.resolve(msg)
     }
     dead = true
-    for (const p of pending.values()) p.reject(new Error('MCP server exited'))
+    const gone = await exited()
+    for (const p of pending.values()) p.reject(gone)
   })()
 
   return {
     async send(message) {
-      if (dead) throw new Error('MCP server exited')
+      if (dead) throw await exited()
       if (message.id === undefined) {
         write(message)
         return undefined
@@ -135,6 +141,28 @@ function stdioTransport(
   }
 }
 
+const httpError = (status: number) =>
+  new Error(
+    `MCP server answered HTTP ${status}${
+      status === 401 || status === 403
+        ? ' (check `headers`: OAuth is not supported)'
+        : ''
+    }`,
+  )
+
+/** The reply to request `id`, from a JSON body or from an SSE stream, which may stay open. */
+async function replyFrom(res: Response, id: unknown): Promise<Reply> {
+  if (!res.headers.get('content-type')?.includes('text/event-stream'))
+    return (await res.json()) as Reply
+  if (res.body)
+    for await (const line of lines(res.body)) {
+      if (!line.startsWith('data:')) continue
+      const msg = parse(line.slice(5))
+      if (msg?.id === id && msg?.method === undefined) return msg!
+    }
+  throw new Error('MCP stream ended without a reply')
+}
+
 function httpTransport(
   config: Extract<ServerConfig, { url: string }>,
 ): Transport {
@@ -154,21 +182,12 @@ function httpTransport(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       session = res.headers.get('mcp-session-id') ?? session
-      if (!res.ok) throw new Error(`MCP server answered HTTP ${res.status}`)
+      if (!res.ok) throw httpError(res.status)
       if (message.id === undefined) {
         await res.body?.cancel()
         return undefined
       }
-      if (!res.headers.get('content-type')?.includes('text/event-stream'))
-        return (await res.json()) as Reply
-      // SSE: the stream may stay open, so stop at the reply to this request.
-      if (res.body)
-        for await (const line of lines(res.body)) {
-          if (!line.startsWith('data:')) continue
-          const msg = parse(line.slice(5))
-          if (msg?.id === message.id && msg.method === undefined) return msg
-        }
-      throw new Error('MCP stream ended without a reply')
+      return replyFrom(res, message.id)
     },
     close() {},
   }

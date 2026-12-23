@@ -5,7 +5,13 @@
 import type { Level } from '@wefaber/codemode'
 import type { ServerConfig } from './client.ts'
 
-export type ConfiguredServer = ServerConfig & { access?: Level }
+export type ConfiguredServer = ServerConfig & {
+  access?: Level
+  /** Level of the tools that declare no annotations. `write` by default. */
+  unannotated?: Level
+  /** Level of single tools, by their upstream name. Wins over annotations. */
+  tools?: Record<string, Level>
+}
 
 type Entry = {
   command?: string | string[]
@@ -17,6 +23,8 @@ type Entry = {
   headers?: Record<string, string>
   enabled?: boolean
   access?: string
+  unannotated?: string
+  tools?: Record<string, string>
 }
 
 type Env = Record<string, string | undefined>
@@ -38,12 +46,27 @@ const mapValues = (
     Object.entries(values).map(([key, value]) => [key, expand(value, env)]),
   )
 
-const accessOf = (name: string, entry: Entry): Level => {
-  const access = entry.access ?? 'write'
-  if (access !== 'read' && access !== 'write' && access !== 'admin')
-    throw new Error(`${name}: access must be read, write or admin`)
-  return access
+const levelFrom = (field: string, value: string): Level => {
+  if (value !== 'read' && value !== 'write' && value !== 'admin')
+    throw new Error(`${field} must be read, write or admin`)
+  return value
 }
+
+const levelsOf = (name: string, entry: Entry) => ({
+  access: levelFrom(`${name}: access`, entry.access ?? 'write'),
+  unannotated:
+    entry.unannotated === undefined
+      ? undefined
+      : levelFrom(`${name}: unannotated`, entry.unannotated),
+  tools:
+    entry.tools &&
+    Object.fromEntries(
+      Object.entries(entry.tools).map(([tool, level]) => [
+        tool,
+        levelFrom(`${name}: tools.${tool}`, level),
+      ]),
+    ),
+})
 
 const entryOf = (
   name: string,
@@ -51,12 +74,12 @@ const entryOf = (
   env: Env,
 ): ConfiguredServer | null => {
   if (entry.enabled === false) return null
-  const access = accessOf(name, entry)
+  const levels = levelsOf(name, entry)
   if (entry.url)
     return {
       url: expand(entry.url, env),
       headers: mapValues(entry.headers, env),
-      access,
+      ...levels,
     }
   const [command, ...args] = [entry.command ?? [], entry.args ?? []].flat()
   if (!command) throw new Error(`${name}: needs \`command\` or \`url\``)
@@ -65,7 +88,7 @@ const entryOf = (
     args: args.map((arg) => expand(arg, env)),
     env: mapValues(entry.env ?? entry.environment, env),
     cwd: entry.cwd,
-    access,
+    ...levels,
   }
 }
 
