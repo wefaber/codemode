@@ -43,10 +43,10 @@ Lo que falta:
 
 ## Fase 3 — MCP → CodeMode (10-12 h)
 
-- [ ] `fromMcp(client)`: conecta a un server MCP (stdio o HTTP), lee `tools/list` y genera ops. `inputSchema` pasa tal cual (`Type.Unsafe`), `outputSchema` faltante es `Unknown`, el handler es `tools/call`.
-- [ ] Scopes inferidos de las annotations: `readOnlyHint` → read, `destructiveHint` → admin, resto → write; override por config.
+- [x] `fromMcp(client)`: conecta a un server MCP (stdio o HTTP), lee `tools/list` y genera ops. `inputSchema` pasa tal cual (`Type.Unsafe`), `outputSchema` faltante es `Unknown`, el handler es `tools/call`.
+- [x] Scopes inferidos de las annotations: `readOnlyHint` → read, `destructiveHint` → admin, resto → write; override por config.
 - [ ] Perfiles de conformidad: `strict` (R1-R12, registries nativos) y `wrapped` (naming `product.tool`, sin `verbException`). R2 se mantiene en ambos.
-- [ ] CLI `wrap`: `<cli> wrap -- <comando del server MCP>` levanta CodeMode delante de cualquier MCP sin tocarlo.
+- [x] CLI `wrap` (`packages/from-mcp`): `<cli> wrap -- <comando del server MCP>` levanta CodeMode delante de cualquier MCP sin tocarlo.
 - [ ] Skill para agentes "wrapped → native": lee el spec envuelto y propone un registry `defineOp` con nombres, scopes y outputs mínimos (R7).
 - [ ] Después: adaptador OpenAPI → ops.
 

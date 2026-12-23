@@ -79,6 +79,18 @@
         "@sinclair/typebox": "^0.34.52",
       },
     },
+    "packages/from-mcp": {
+      "name": "@wefaber/codemode-from-mcp",
+      "version": "0.1.0",
+      "bin": {
+        "codemode-wrap": "./src/bin.ts",
+      },
+      "dependencies": {
+        "@wefaber/codemode": "workspace:*",
+        "@wefaber/codemode-mcp": "workspace:*",
+        "@wefaber/codemode-sandbox-quickjs": "workspace:*",
+      },
+    },
     "packages/mcp": {
       "name": "@wefaber/codemode-mcp",
       "version": "0.4.0",
@@ -370,6 +382,8 @@
     "@wefaber/codemode": ["@wefaber/codemode@workspace:packages/core"],
 
     "@wefaber/codemode-cli": ["@wefaber/codemode-cli@workspace:packages/cli"],
+
+    "@wefaber/codemode-from-mcp": ["@wefaber/codemode-from-mcp@workspace:packages/from-mcp"],
 
     "@wefaber/codemode-gateway": ["@wefaber/codemode-gateway@workspace:apps/gateway"],
 
