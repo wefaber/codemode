@@ -2,6 +2,14 @@
   "name": "@wefaber/codemode-sandbox-quickjs-wasm",
   "version": "0.4.0",
   "description": "WeFaber Code Mode sandbox adapter: QuickJS (wasm) in-process, no Worker (Cloudflare Workers)",
+  "keywords": [
+    "wefaber",
+    "code-mode",
+    "sandbox",
+    "quickjs",
+    "wasm",
+    "cloudflare-workers"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

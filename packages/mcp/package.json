@@ -1,7 +1,16 @@
 {
   "name": "@wefaber/codemode-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "WeFaber Code Mode transports: /codemode/search, /codemode/execute and /mcp (search + execute) as one Web handler",
+  "keywords": [
+    "wefaber",
+    "mcp",
+    "model-context-protocol",
+    "code-mode",
+    "http",
+    "server",
+    "ai-agents"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

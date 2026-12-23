@@ -1,7 +1,16 @@
 {
   "name": "@wefaber/codemode",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "WeFaber Code Mode core: defineOp registry, spec and d.ts generator, sandbox contract",
+  "keywords": [
+    "wefaber",
+    "mcp",
+    "model-context-protocol",
+    "code-mode",
+    "tool-registry",
+    "typescript",
+    "ai-agents"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

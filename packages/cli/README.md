@@ -11,10 +11,11 @@ Requires [Bun](https://bun.sh).
 claude mcp add --scope user my-product -- bunx @wefaber/codemode-cli --url https://host.example --token "$WCM_TOKEN"
 ```
 
-| Option    |                                                                  |
-| --------- | ---------------------------------------------------------------- |
-| `--url`   | Base URL of the product or gateway                               |
-| `--token` | Bearer token. Falls back to the `WCM_TOKEN` environment variable |
+| Option      |                                                                  |
+| ----------- | ---------------------------------------------------------------- |
+| `--url`     | Base URL of the product or gateway                               |
+| `--token`   | Bearer token. Falls back to the `WCM_TOKEN` environment variable |
+| `--product` | Name reported to the client. Default `wefaber`                   |
 
 Any MCP client can run the same command as a stdio server.
 

@@ -26,6 +26,24 @@ const handler = createWcmHandler({
 
 Every run is audited; `auth` decides the scopes the script may use.
 
+## Routes
+
+| Route                    | What                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `POST /mcp`              | MCP over Streamable HTTP, exactly `search` and `execute`. No SSE, no sessions |
+| `POST /codemode/search`  | `{ "code": "..." }` over the spec the caller can see                          |
+| `POST /codemode/execute` | `{ "code": "..." }` calling `codemode.<product>.<resource>.<verb>(input)`     |
+
+## Rate limit
+
+One run at a time per token, 60 runs per minute per token and 4 concurrent runs per process (`DEFAULT_LIMITER`).
+In memory, no queue: a run with no room is rejected. Pass `limiter: createLimiter({ maxWorkers, perMinute })` to
+change it.
+
+## Other exports
+
+`serveRpc` (the same two tools over stdio), `handleRpc`, `toolsFor`, `runCode`, `outcomeBody`.
+
 ## Behind the gateway
 
 A product served through the WeFaber gateway receives the caller as a signed identity (`x-wcm-*` headers, HMAC-SHA256 over `WCM_GATEWAY_SECRET`). Accept it in `auth` with `verifyIdentity`; it returns `null` for a bad signature, another secret or a timestamp more than `MAX_SKEW_MS` (60 s) off, so the handler answers 401.
