@@ -1,6 +1,8 @@
 import type { Database } from 'bun:sqlite'
 import {
+  describeDeprecation,
   DEFAULT_LIMITS,
+  isDay,
   MAX_BODY_BYTES,
   MAX_CODE_CHARS,
   WCM_MCP_TOOLS,
@@ -23,6 +25,7 @@ import {
 import { createAdmin, UNIX_PEER } from './admin.ts'
 import { createCallBudget } from './calls.ts'
 import { createCatalog } from './catalog.ts'
+import { noticeFor, NEW_FOR_MS, toPublic } from './changes.ts'
 import type { GatewayConfig } from './config.ts'
 import { buildHost, type ForwardDeps } from './forward.ts'
 import { createOAuth, DEFAULT_REDIRECTS } from './oauth.ts'
@@ -81,13 +84,14 @@ const INFO: ToolInfo = {
   product: 'gateway',
   instructions:
     'WeFaber Code Mode: one endpoint for every WeFaber product. `search` runs JavaScript over `spec` ' +
-    '({ products: { <name>: { version, types } }, ops: [{ id, scope, summary, input, output }] }) and returns only what ' +
-    'the code returns: filter `spec.ops` to find operations. `execute` runs JavaScript with ' +
+    '({ products: { <name>: { version, types } }, ops: [{ id, scope, summary, input, output }], changes }) and returns ' +
+    'only what the code returns: filter `spec.ops` to find operations. `execute` runs JavaScript with ' +
     '`codemode.<product>.<resource>.<verb>(input)` (async); chain every call you need, across products, in a single ' +
-    'run and `return` only what matters. No network or files.',
+    'run and `return` only what matters. No network or files. Prefer ops without `deprecated`; a deprecated one ' +
+    'still works until its `sunset` and names its `replacedBy`.',
   descriptions: {
     search:
-      'Runs JavaScript over `spec` ({ products, ops }) and returns what the code returns. Filter `spec.ops` by id or summary to fetch only the operations you need.',
+      'Runs JavaScript over `spec` ({ products, ops, changes }) and returns what the code returns. Filter `spec.ops` by id or summary to fetch only the operations you need. Ops may carry `new`, `addedAt` and `deprecated: { replacedBy, sunset, reason }`; `spec.changes` lists what was added, deprecated or removed, oldest first.',
     execute:
       'Runs JavaScript with `codemode.<product>.<resource>.<verb>(input)` for every product your token can use. Several calls per run, across products; returns what the code returns. Find the operations first with `search`.',
   },
@@ -365,7 +369,42 @@ async function run(
     acquired.slot.release()
   }
   recordRun(ctx, principal, kind, runId, outcome, state)
-  return { outcome, runId }
+  return { outcome: withDeprecationLogs(ctx, outcome, state.ops), runId }
+}
+
+/**
+ * A call to a deprecated operation still works; the model is told in the run's logs, once per op, so it can switch
+ * to the replacement on the next run without searching for it.
+ */
+function withDeprecationLogs(
+  ctx: GatewayContext,
+  outcome: CodeOutcome,
+  ops: readonly string[],
+): CodeOutcome {
+  const lines: string[] = []
+  for (const id of new Set(ops)) {
+    const product = ctx.catalog.get(id.split('.')[0]!)
+    const mark = product?.spec.ops.find((op) => op.id === id)?.deprecated
+    if (!mark) continue
+    const how = describeDeprecation(mark)
+    lines.push(`[codemode] ${id} is deprecated${how ? `: ${how}` : ''}`)
+  }
+  return lines.length
+    ? { ...outcome, logs: [...outcome.logs, ...lines] }
+    : outcome
+}
+
+/** `initialize` instructions for one token: the fixed text, plus what changed lately in what it can see. */
+function infoFor(ctx: GatewayContext, principal: GatewayPrincipal): ToolInfo {
+  const now = ctx.now()
+  const notice = noticeFor(
+    ctx.catalog.changesSince(now - NEW_FOR_MS, principal.scopes),
+    ctx.catalog.visible(principal.scopes).map(({ op }) => op),
+    now,
+  )
+  return notice
+    ? { ...INFO, instructions: `${INFO.instructions}\n\n${notice}` }
+    : INFO
 }
 
 function authenticateRequest(ctx: GatewayContext, request: Request) {
@@ -421,7 +460,7 @@ async function mcp(ctx: GatewayContext, request: Request) {
   }
   const reply = await handleRpc(
     message as RpcRequest,
-    INFO,
+    infoFor(ctx, principal),
     async (kind, code) => {
       const { outcome } = await run(ctx, principal, kind, code)
       return { body: outcomeBody(outcome), isError: !outcome.ok }
@@ -467,6 +506,28 @@ function catalogResponse(
   })
 }
 
+/**
+ * `GET /catalog/changes?since=YYYY-MM-DD[&product=<name>]`: the change log for apps that integrate without a model,
+ * scoped like `search`. Without `since`, the whole log.
+ */
+function changesResponse(ctx: GatewayContext, request: Request): Response {
+  if (request.method !== 'GET')
+    return new Response(null, { status: 405, headers: { allow: 'GET' } })
+  const principal = authenticateRequest(ctx, request)
+  if (principal instanceof Response) return principal
+  const params = new URL(request.url).searchParams
+  const since = params.get('since')
+  if (since !== null && !isDay(since))
+    return error('VALIDATION', '`since` must be a YYYY-MM-DD day')
+  const product = params.get('product')
+  const from = since ? Date.parse(`${since}T00:00:00Z`) : 0
+  const changes = ctx.catalog
+    .changesSince(from, principal.scopes)
+    .filter((c) => product === null || c.product === product)
+    .map(toPublic)
+  return Response.json({ changes })
+}
+
 function mcpRoute(ctx: GatewayContext, request: Request) {
   // No SSE and no sessions: nothing to open with GET or close with DELETE.
   if (request.method !== 'POST')
@@ -496,6 +557,7 @@ async function handleGateway(
     if (answer) return answer
   }
   if (pathname === '/catalog') return catalogResponse(ctx, request)
+  if (pathname === '/catalog/changes') return changesResponse(ctx, request)
   if (pathname === '/mcp') return mcpRoute(ctx, request)
   const tool = WCM_MCP_TOOLS.find((t) => pathname === `/codemode/${t}`)
   if (tool) return toolRoute(ctx, request, tool)

@@ -1,5 +1,22 @@
 import type { Database } from 'bun:sqlite'
-import { allows, type Scope, type Spec, type SpecOp } from '@wefaber/codemode'
+import {
+  allows,
+  checkDeprecation,
+  type Scope,
+  type Spec,
+  type SpecOp,
+} from '@wefaber/codemode'
+import {
+  createChangeLog,
+  day,
+  diffSpecs,
+  MAX_CHANGES,
+  NEW_FOR_MS,
+  toPublic,
+  type Change,
+  type ChangeLog,
+  type PublicChange,
+} from './changes.ts'
 
 const PRODUCT = /^[a-z]+$/
 const OP_ID = /^[a-z]+\.[a-z]+\.[a-z][a-zA-Z]*$/
@@ -19,10 +36,22 @@ export type ProductEntry = {
   spec: Spec
 }
 
-/** What `search` receives: every visible operation in one flat list, plus per-product version and named types. */
+/** An operation as `search` shows it: the spec plus when the gateway first saw it, when that is known. */
+export type CatalogOp = SpecOp & {
+  /** `YYYY-MM-DD` the operation was published. Absent for ops published before the change log existed. */
+  addedAt?: string
+  /** Added in the last two weeks. */
+  new?: true
+}
+
+/**
+ * What `search` receives: every visible operation in one flat list, per-product version and named types, and the
+ * newest changes (added, deprecated, undeprecated, removed), oldest first.
+ */
 export type CatalogSpec = {
   products: Record<string, { version: string; types: Spec['types'] }>
-  ops: SpecOp[]
+  ops: CatalogOp[]
+  changes: PublicChange[]
 }
 
 type Row = {
@@ -71,6 +100,17 @@ const validateOp = (op: unknown, product: string, seen: Set<string>): void => {
   if (typeof summary !== 'string') throw new Error(`${id}: missing summary`)
   if (!isObject(op.input) || !isObject(op.output))
     throw new Error(`${id}: input and output must be schemas`)
+  if (op.deprecated !== undefined) checkDeprecation(id, op.deprecated)
+}
+
+/** A replacement in the same product must exist in the same spec; one in another product may not be published yet. */
+const validateReplacements = (product: string, ops: unknown[]) => {
+  const ids = new Set(ops.map((op) => (op as SpecOp).id))
+  for (const op of ops as SpecOp[]) {
+    const to = op.deprecated?.replacedBy
+    if (to?.startsWith(`${product}.`) && !ids.has(to))
+      throw new Error(`${op.id}: deprecated.replacedBy ${to} does not exist`)
+  }
 }
 
 /** Checks a published `spec.json`: the gateway builds code and routes from it, so a bad one must not get in. */
@@ -83,6 +123,7 @@ export function parseSpec(raw: unknown): Spec {
     throw new Error('spec.ops must be a non-empty array')
   const seen = new Set<string>()
   for (const op of ops) validateOp(op, name, seen)
+  validateReplacements(name, ops)
   if (!isObject(types)) throw new Error('spec.types must be an object')
   return raw as unknown as Spec
 }
@@ -126,9 +167,21 @@ const toEntry = (row: Row): ProductEntry => ({
 })
 
 type Statements = {
+  db: Database
   upsert: ReturnType<Database['prepare']>
   one: ReturnType<Database['prepare']>
+  changes: ChangeLog
   now: () => number
+}
+
+export type PublishOptions = {
+  acceptMajor?: boolean
+  /**
+   * A product the gateway has never had counts as all-new in the change log (default). A restore turns it off:
+   * replaying a manifest into an empty database would otherwise announce every operation as new. A product already
+   * on record is always diffed.
+   */
+  announceNew?: boolean
 }
 
 /**
@@ -139,8 +192,8 @@ const publishProduct = (
   statements: Statements,
   raw: unknown,
   url: string,
-  opts: { acceptMajor?: boolean } = {},
-): ProductEntry => {
+  opts: PublishOptions = {},
+): ProductEntry & { changes: Change[] } => {
   const spec = parseSpec(raw)
   validateUrl(url)
   const major = majorOf(spec.version)!
@@ -149,15 +202,23 @@ const publishProduct = (
     throw new Error(
       `SPEC_MISMATCH: ${spec.product} is on major ${known.major}, this spec is ${spec.version}; pass --accept-major`,
     )
-  statements.upsert.run(
-    spec.product,
-    major,
-    spec.version,
-    url.replace(/\/+$/, ''),
-    JSON.stringify(spec),
-    statements.now(),
-  )
-  return toEntry(statements.one.get(spec.product) as Row)
+  const at = statements.now()
+  const before = known ? (JSON.parse(known.spec) as Spec) : undefined
+  const changes =
+    before || opts.announceNew !== false ? diffSpecs(before, spec, at) : []
+  // One transaction: the catalog and its change log never disagree.
+  statements.db.transaction(() => {
+    statements.upsert.run(
+      spec.product,
+      major,
+      spec.version,
+      url.replace(/\/+$/, ''),
+      JSON.stringify(spec),
+      at,
+    )
+    statements.changes.record(changes)
+  })()
+  return { ...toEntry(statements.one.get(spec.product) as Row), changes }
 }
 
 const visibleOps = (
@@ -170,18 +231,31 @@ const visibleOps = (
       .map((op) => ({ product, op })),
   )
 
+const withAge = (op: SpecOp, at: number | undefined, now: number): CatalogOp =>
+  at === undefined
+    ? op
+    : {
+        ...op,
+        addedAt: day(at),
+        ...(now - at < NEW_FOR_MS ? { new: true } : {}),
+      }
+
 const visibleSpec = (
   list: () => ProductEntry[],
+  changes: ChangeLog,
+  now: number,
   scopes: readonly string[],
 ): CatalogSpec => {
-  const spec: CatalogSpec = { products: {}, ops: [] }
+  const spec: CatalogSpec = { products: {}, ops: [], changes: [] }
+  const addedAt = changes.addedAt()
   for (const { product, op } of visibleOps(list, scopes)) {
     spec.products[product.product] ??= {
       version: product.version,
       types: product.spec.types,
     }
-    spec.ops.push(op)
+    spec.ops.push(withAge(op, addedAt.get(op.id), now))
   }
+  spec.changes = changes.since(0, scopes).slice(-MAX_CHANGES).map(toPublic)
   return spec
 }
 
@@ -199,21 +273,23 @@ export function createCatalog(db: Database, now: () => number = Date.now) {
   )
   const list = () => all.all().map(toEntry)
   const visible = (scopes: readonly string[]) => visibleOps(list, scopes)
-  const statements: Statements = { upsert, one, now }
+  const changes = createChangeLog(db)
+  const statements: Statements = { db, upsert, one, changes, now }
 
   return {
-    publish: (
-      raw: unknown,
-      url: string,
-      opts: { acceptMajor?: boolean } = {},
-    ) => publishProduct(statements, raw, url, opts),
+    publish: (raw: unknown, url: string, opts: PublishOptions = {}) =>
+      publishProduct(statements, raw, url, opts),
     get: (product: string) => {
       const row = one.get(product)
       return row ? toEntry(row) : undefined
     },
     list,
     visible,
-    visibleSpec: (scopes: readonly string[]) => visibleSpec(list, scopes),
+    visibleSpec: (scopes: readonly string[]) =>
+      visibleSpec(list, changes, now(), scopes),
+    /** Changes the scopes can see at or after `from` (epoch ms), oldest first. */
+    changesSince: (from: number, scopes: readonly string[]) =>
+      changes.since(from, scopes),
   }
 }
 

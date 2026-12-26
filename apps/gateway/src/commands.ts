@@ -128,6 +128,7 @@ async function catalogPublish({ catalog, pos, opts }: CommandContext) {
   console.log(
     `published ${entry.product}@${entry.version} (major ${entry.major}, ${entry.spec.ops.length} ops) -> ${entry.url}`,
   )
+  for (const c of entry.changes) console.log(`  ${c.kind} ${c.op}`)
 }
 
 function dbBackup({ db, opts }: CommandContext) {

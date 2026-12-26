@@ -16,11 +16,29 @@ agent ──/mcp, /codemode/*──▶ gateway ──signed identity──▶ pr
 | `POST /mcp`                                       | Bearer | Streamable HTTP MCP, exactly `search` and `execute` (R2)                                                                     |
 | `POST /codemode/search`, `POST /codemode/execute` | Bearer | Plain HTTP, `{ "code": "..." }` → [SPEC §6](../../docs/SPEC.md) response, plus `x-wcm-run-id`                                |
 | `GET /catalog`                                    | Bearer | Products and operation counts the token can use. Product URLs never leave the gateway                                        |
+| `GET /catalog/changes?since=YYYY-MM-DD&product=`  | Bearer | The change log (added, deprecated, undeprecated, removed) the token can see, oldest first. For apps without a model          |
 | `/.well-known/oauth-*`, `/oauth/*`                | none   | OAuth 2.1 front door for connectors with sign-in (claude.ai). Only when `WCM_PUBLIC_URL` is set. See _OAuth_ below           |
 | `GET /health`, `GET /ready`                       | none   | `{"ok":true}`; ready also checks the database                                                                                |
 | `/admin/*`                                        | Admin  | JSON for the panel ([D6](../../docs/DECISIONS.md), [docs/PANEL.md](../../docs/PANEL.md)). Local only: 404 from anywhere else |
 
-`search` receives `spec = { products: { <name>: { version, types } }, ops: [{ id, scope, summary, input, output }] }`, already limited to the scopes of the token (R5). `execute` only has the operations the token can use; the rest do not exist in the sandbox.
+`search` receives `spec = { products: { <name>: { version, types } }, ops: [{ id, scope, summary, input, output }], changes }`, already limited to the scopes of the token (R5). `execute` only has the operations the token can use; the rest do not exist in the sandbox.
+
+## Telling agents what changed
+
+`catalog publish` compares the new spec with the one on record and writes the difference to the change log
+(`op_changes`) in the same transaction: an op that appears is `added`, a new or changed `deprecated` mark is
+`deprecated`, a dropped mark is `undeprecated`, an op that disappears is `removed` (with its last mark). Nobody
+writes the log by hand. Agents see it in three places, at a small cost in tokens:
+
+1. **`initialize`**: one line after the instructions, only when something moved: ops added or removed in the last
+   14 days and every op deprecated now, for the token's scopes. At most six names, the rest counted.
+2. **`search`**: ops carry `addedAt` (`YYYY-MM-DD`), `new: true` for two weeks, and the product's `deprecated:
+   { replacedBy, sunset, reason }`. `spec.changes` holds the newest 200 entries, oldest first.
+3. **`execute`**: a call to a deprecated op still works, and the run's `logs` say so once with the replacement and
+   the sunset, so the next run can switch.
+
+Apps that integrate without a model read `GET /catalog/changes`. Ops published before the log existed have no
+`addedAt`. `catalog restore` does not announce a product it did not have as new: the manifest carries no log.
 
 ## How `execute` reaches a product
 

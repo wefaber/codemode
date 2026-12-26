@@ -1,8 +1,16 @@
 import type { Static, TObject, TSchema } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
+import { checkDeprecation, checkReplacements } from './deprecation.ts'
 import { codeOf, OpError } from './errors.ts'
 import type { HostApi } from './sandbox.ts'
-import type { HostHooks, Level, Op, Registry, Scope } from './types.ts'
+import type {
+  Deprecation,
+  HostHooks,
+  Level,
+  Op,
+  Registry,
+  Scope,
+} from './types.ts'
 
 /** Base verbs of SPEC R4. Anything else needs `verbException`. */
 export const BASE_VERBS = [
@@ -61,6 +69,8 @@ export function defineOp<Ctx, I extends TObject, O extends TSchema>(def: {
   input: I
   output: O
   verbException?: string
+  /** Still works, but agents are told to move off it (SPEC §10). */
+  deprecated?: Deprecation
   handler: (ctx: Ctx, input: Static<I>) => Static<O> | Promise<Static<O>>
 }): Op<Ctx> {
   if (!ID.test(def.id))
@@ -83,6 +93,7 @@ export function defineOp<Ctx, I extends TObject, O extends TSchema>(def: {
     throw new Error(
       `${def.id}: "${verb}" has effects, its scope must be write or admin`,
     )
+  if (def.deprecated !== undefined) checkDeprecation(def.id, def.deprecated)
   return def as unknown as Op<Ctx>
 }
 
@@ -186,6 +197,7 @@ export function createRegistry<Ctx>(def: {
 }): Registry<Ctx> {
   validateRegistry(def.product, def.version)
   const byId = indexOps(def.product, def.ops)
+  checkReplacements(def.product, def.ops)
   const call = callFor(byId)
   return {
     product: def.product,

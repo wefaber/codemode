@@ -1,6 +1,9 @@
 import { Database } from 'bun:sqlite'
 
-/** The gateway's own state: catalog, tokens, audit rows (SPEC §9) and the budgets: result bytes per day, calls per minute. */
+/**
+ * The gateway's own state: catalog and its change log (SPEC §10), tokens, audit rows (SPEC §9) and the budgets:
+ * result bytes per day, calls per minute.
+ */
 export function openDb(path: string): Database {
   const db = new Database(path, { create: true })
   db.exec('PRAGMA journal_mode = WAL')
@@ -48,6 +51,17 @@ export function openDb(path: string): Database {
       bytes      INTEGER NOT NULL,
       PRIMARY KEY (token_hash, day)
     );
+    CREATE TABLE IF NOT EXISTS op_changes (
+      id         INTEGER PRIMARY KEY,
+      product    TEXT NOT NULL,
+      op         TEXT NOT NULL,
+      scope      TEXT NOT NULL,
+      kind       TEXT NOT NULL,
+      version    TEXT NOT NULL,
+      deprecated TEXT,
+      at         INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS op_changes_time ON op_changes (at);
     CREATE TABLE IF NOT EXISTS call_usage (
       token_hash TEXT NOT NULL,
       minute     INTEGER NOT NULL,
