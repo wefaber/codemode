@@ -216,7 +216,8 @@ De ahí salen: cuota por agente, operaciones que nadie usa (candidatas a borrar)
 - `spec.version` semver por producto. Agregar una operación es minor. Cambiar o borrar la firma de una existente es major.
 - El gateway mantiene un mapa `producto → major conocida`. Si un producto publica una major nueva y el gateway no la conoce, `execute` falla con `SPEC_MISMATCH` en vez de romper en runtime.
 - Un producto puede mantener dos majors en paralelo durante una migración (`/codemode/execute?v=2`).
-- Deprecación: una operación marcada `deprecated` sigue funcionando, aparece en `search` con la marca, y se borra después de la major siguiente.
+- Deprecación: una operación marcada `deprecated` sigue funcionando, aparece en `search` con la marca, y se borra después de la major siguiente. La marca es `{ replacedBy?, sunset?, reason? }`: la operación que la reemplaza, el último día en que se garantiza (`YYYY-MM-DD`, "válida hasta") y una línea de motivo. Un nombre no lleva versión (`search2` no existe): una forma nueva es otra operación, o una major nueva del producto.
+- Novedades: el gateway registra al publicar qué operaciones se agregaron, se deprecaron o se borraron. Lo cuenta en una línea del `initialize` (solo si algo cambió en las últimas dos semanas), en `search` (`addedAt`, `new`, `spec.changes`), en los `logs` de un `execute` que llama a una deprecada y en `GET /catalog/changes`.
 
 ---
 

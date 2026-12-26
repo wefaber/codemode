@@ -4,6 +4,19 @@ import type { HostApi } from './sandbox.ts'
 export type Level = 'read' | 'write' | 'admin'
 export type Scope = `${string}:${Level}`
 
+/**
+ * An operation that still works but is on its way out (SPEC §10). Published in `spec.json` and shown in `search`,
+ * so a model or a third-party app can move to the replacement before the operation goes.
+ */
+export type Deprecation = {
+  /** Operation to use instead, as `product.resource.verb` (may belong to another product). */
+  replacedBy?: string
+  /** "Valid until": last day the operation is promised to work, `YYYY-MM-DD` (UTC). */
+  sunset?: string
+  /** One short line on why or how to migrate. */
+  reason?: string
+}
+
 export type Op<Ctx = unknown> = {
   /** `product.resource.verb`. */
   id: string
@@ -13,6 +26,8 @@ export type Op<Ctx = unknown> = {
   output: TSchema
   /** Why the verb is outside the base set (SPEC R4). Published in `spec.json`. */
   verbException?: string
+  /** Marks the operation as deprecated. Published in `spec.json`. */
+  deprecated?: Deprecation
   handler(ctx: Ctx, input: never): unknown
 }
 

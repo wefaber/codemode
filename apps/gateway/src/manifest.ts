@@ -162,7 +162,8 @@ export function readManifest(path: string): GatewayManifest {
 
 /**
  * Replays a manifest: products through the same `catalog.publish` a live publish uses (so specs are
- * re-validated and a conflicting major still needs `--accept-major`), tokens through the hash-based
+ * re-validated and a conflicting major still needs `--accept-major`; a product not on record is not announced as
+ * new, since the manifest carries no change log), tokens through the hash-based
  * upsert in the token store. Idempotent: publishing the same spec and restoring the same hashes again
  * leaves the same catalog and token rows.
  */
@@ -179,7 +180,10 @@ export function applyManifest(
   let products = 0
   if (opts.products !== false && !opts.tokensOnly) {
     for (const p of manifest.products) {
-      catalog.publish(p.spec, p.url, { acceptMajor: opts.acceptMajor })
+      catalog.publish(p.spec, p.url, {
+        acceptMajor: opts.acceptMajor,
+        announceNew: false,
+      })
       products++
     }
   }

@@ -48,6 +48,18 @@ The agent then writes `return await codemode.todo.task.list({ done: false })` in
 - A verb with effects (`create`, `update`, `delete`, `run`, `move`, `restore`) cannot have a `read` scope.
 - Input is validated against its TypeBox schema before the handler runs. A call outside the caller's scopes throws
   `FORBIDDEN`; an unexpected handler error reaches the script as `HOST_ERROR` without its message.
+- `deprecated: { replacedBy?, sunset?, reason? }` marks an operation that still works but is on its way out.
+  `replacedBy` is another `product.resource.verb` (in the same product it must exist), `sunset` is the last day it is
+  promised to work (`YYYY-MM-DD`), `reason` is one line. It is published in `spec.json` and as `@deprecated` in
+  `client.d.ts`.
+
+```ts
+defineOp({
+  id: 'todo.task.list',
+  // ...
+  deprecated: { replacedBy: 'todo.task.search', sunset: '2027-03-01' },
+})
+```
 
 ## Limits
 
