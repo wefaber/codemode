@@ -1,6 +1,7 @@
 import type { TSchema } from '@sinclair/typebox'
+import { describeDeprecation } from './deprecation.ts'
 import { allows } from './registry.ts'
-import type { Registry } from './types.ts'
+import type { Deprecation, Registry } from './types.ts'
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json }
 type Schema = { [k: string]: Json }
@@ -12,6 +13,8 @@ export type SpecOp = {
   input: Schema
   output: Schema
   verbException?: string
+  /** Present while the operation is on its way out (SPEC §10). */
+  deprecated?: Deprecation
 }
 
 export type Spec = {
@@ -69,6 +72,7 @@ export function buildSpec(
       input: plain(op.input, named),
       output: plain(op.output, named),
       ...(op.verbException ? { verbException: op.verbException } : {}),
+      ...(op.deprecated ? { deprecated: { ...op.deprecated } } : {}),
     })),
     types,
   }
@@ -140,8 +144,11 @@ export function renderDts(registry: Registry<never>): string {
       const verb = op.id.split('.')[2]!
       const input = ts(op.input, '      ')
       const arg = input === '{}' ? '' : `input: ${input}`
+      const note = op.deprecated
+        ? ` @deprecated ${describeDeprecation(op.deprecated)}`.trimEnd()
+        : ''
       out.push(
-        `      /** ${op.summary} [${op.scope}] */`,
+        `      /** ${op.summary} [${op.scope}]${note} */`,
         `      ${verb}(${arg}): Promise<${ts(op.output, '      ')}>`,
       )
     }

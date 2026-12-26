@@ -1,6 +1,6 @@
 {
   "name": "@wefaber/codemode",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "WeFaber Code Mode core: defineOp registry, spec and d.ts generator, sandbox contract",
   "keywords": [
     "wefaber",

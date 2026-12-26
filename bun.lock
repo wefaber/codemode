@@ -71,7 +71,7 @@
     },
     "packages/core": {
       "name": "@wefaber/codemode",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "bin": {
         "wcm": "./src/bin.ts",
       },

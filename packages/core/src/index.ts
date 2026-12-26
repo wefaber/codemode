@@ -3,6 +3,7 @@
  * contract. Standard: docs/SPEC.md.
  */
 export * from './constants.ts'
+export * from './deprecation.ts'
 export * from './errors.ts'
 export * from './limits.ts'
 export * from './sandbox.ts'
