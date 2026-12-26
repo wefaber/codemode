@@ -37,7 +37,9 @@ navegador ──https──▶ Cloudflare (proxied + Access) ──▶ nginx gat
 4. **Sockets y permisos.**
    - `/run/wefaber`: `root:www-data`, modo **0770**. El pedido decía 0750, pero con 0750 `hermes` (miembro de
      `www-data`) no puede crear el socket dentro; con 0770 sí, y nginx (`www-data`) entra igual. Lo recrea
-     `systemd-tmpfiles` en cada boot (`wefaber-run.conf`).
+     `systemd-tmpfiles` en cada boot (`wefaber-run.conf`), y el preflight del script le repone dueño y modo en cada
+     deploy. Es compartida: ninguna unit debe declarar `RuntimeDirectory=wefaber`, porque systemd se la apropia en cada
+     arranque y los demás servicios dejan de poder crear su socket (`EACCES`).
    - Socket de cada slot: `0660`, grupo `www-data`. Lo ajusta el `ExecStartPost` de la unit (y el script lo verifica).
    - `hermes` en el grupo `www-data`: `sudo usermod -aG www-data hermes` (y reloguear el runner).
 5. **Token admin del gateway** (en el host que tiene la base):

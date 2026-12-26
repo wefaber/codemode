@@ -92,7 +92,9 @@ if ! mkdir -p "$ROOT/releases" 2>/dev/null; then
 fi
 [ -w "$ROOT/releases" ] || die "$ROOT/releases no es escribible por $(id -un) (dueño $(stat -c '%U:%G %a' "$ROOT/releases" 2>/dev/null || echo '?'))"
 [ -w "$ROOT" ] || sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 "$ROOT"
-[ -d "$RUNDIR" ] || sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
+# Siempre, no sólo si falta: la carpeta es compartida y otro servicio puede dejarla con otro dueño o modo (un
+# RuntimeDirectory=wefaber la pasa a 0750), y ahí el slot nuevo muere con EACCES al crear su socket.
+sudo -n install -d -o root -g www-data -m 0770 "$RUNDIR"
 id -nG | tr ' ' '\n' | grep -qx www-data || die "$(id -un) no está en el grupo www-data (nginx no podría leer el socket)"
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/codemode-panel@.service" /etc/systemd/system/codemode-panel@.service
 sudo -n install -o root -g root -m 644 "$REPO/apps/panel/deploy/wefaber-run.conf" /etc/tmpfiles.d/wefaber.conf
