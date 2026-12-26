@@ -58,6 +58,16 @@
         "vite": "^8.3.5",
       },
     },
+    "apps/stats": {
+      "name": "@wefaber/codemode-stats",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sinclair/typebox": "^0.34.52",
+        "@wefaber/codemode": "workspace:*",
+        "@wefaber/codemode-mcp": "workspace:*",
+        "@wefaber/codemode-sandbox-quickjs": "workspace:*",
+      },
+    },
     "packages/cli": {
       "name": "@wefaber/codemode-cli",
       "version": "0.4.2",
@@ -394,6 +404,8 @@
     "@wefaber/codemode-sandbox-quickjs": ["@wefaber/codemode-sandbox-quickjs@workspace:packages/sandbox-quickjs"],
 
     "@wefaber/codemode-sandbox-quickjs-wasm": ["@wefaber/codemode-sandbox-quickjs-wasm@workspace:packages/sandbox-quickjs-wasm"],
+
+    "@wefaber/codemode-stats": ["@wefaber/codemode-stats@workspace:apps/stats"],
 
     "@wefaber/tokens": ["@wefaber/tokens@0.2.1", "", { "peerDependencies": { "tailwindcss": "^4.1.0" } }, "sha512-M8bRoK333prSxKbaVp8U/VVjFSPOunMISEzg/tOZar9/lxgfWnmQgguPnBULSo7Qo07rYRfkNyWG5aE2bFNLWA=="],
 

@@ -1,0 +1,26 @@
+[Unit]
+Description=stats (Code Mode product: site stats for mcp.wefaber.net)
+Documentation=https://github.com/wefaber/codemode/tree/main/apps/stats
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hermes
+Group=www-data
+# Runs from the live gateway release, so a gateway deploy ships it too (restart this unit after one).
+WorkingDirectory=/srv/codemode/current/apps/stats
+EnvironmentFile=/home/hermes/deploy/env/stats.env
+ExecStartPre=/bin/rm -f /run/wefaber/stats.sock
+ExecStart=/opt/bun/bun /srv/codemode/current/apps/stats/src/index.ts
+Restart=on-failure
+RestartSec=3
+UMask=0117
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/run/wefaber
+
+[Install]
+WantedBy=multi-user.target

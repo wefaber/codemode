@@ -5,5 +5,11 @@
   "tabWidth": 2,
   "trailingComma": "all",
   "sortPackageJson": false,
-  "ignorePatterns": ["node_modules", "dist", "bun.lock", "docs"]
+  "ignorePatterns": [
+    "node_modules",
+    "dist",
+    "bun.lock",
+    "docs",
+    "apps/*/generated"
+  ]
 }

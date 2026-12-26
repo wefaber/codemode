@@ -1,0 +1,28 @@
+{
+  "sites": [
+    {
+      "id": "jobit",
+      "name": "JobIt",
+      "url": "https://jobs.wefaber.net/",
+      "gsc": { "property": "sc-domain:jobs.wefaber.net" },
+      "cloudflare": {
+        "zoneTag": "00000000000000000000000000000000",
+        "host": "jobs.wefaber.net"
+      },
+      "product": {
+        "url": "https://jobs.wefaber.net/api/stats-source",
+        "tokenEnv": "STATS_SOURCE_TOKEN_JOBIT"
+      }
+    },
+    {
+      "id": "wefaber",
+      "name": "WeFaber",
+      "url": "https://wefaber.net/",
+      "gsc": { "property": "sc-domain:wefaber.net" },
+      "cloudflare": {
+        "zoneTag": "00000000000000000000000000000000",
+        "host": "wefaber.net"
+      }
+    }
+  ]
+}
