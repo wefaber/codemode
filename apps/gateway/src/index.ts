@@ -17,6 +17,9 @@ const server = Bun.serve({
   port: config.port,
   // Agent bodies are still capped at 64 KB per route; only /admin (a spec.json) may reach 1 MB.
   maxRequestBodySize: MAX_ADMIN_BODY + 1024,
+  // Bun's default kills a request after 10s, but a run may take 15s (runTimeoutMs) + grace:
+  // without this the connection dies mid-run and nginx returns 502 for a run that later audits as OK.
+  idleTimeout: 30,
   fetch: (request, srv) =>
     gateway.handler(request, srv.requestIP(request)?.address),
 })
