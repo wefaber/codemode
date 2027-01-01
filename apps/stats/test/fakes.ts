@@ -1,13 +1,12 @@
 import type { Site } from '../src/config.ts'
-import { addDays, spanDays, type Range } from '../src/dates.ts'
+import { addDays, spanDays } from '../src/day.ts'
+import type { Range } from '../src/range.ts'
 import { createCache } from '../src/cache.ts'
-import {
-  SourceError,
-  type ProductSource,
-  type SearchSource,
-  type SeoSource,
-  type TrafficSource,
-} from '../src/sources/types.ts'
+import { SourceError } from '../src/sources/errors.ts'
+import type { ProductSource } from '../src/sources/product-types.ts'
+import type { SearchSource } from '../src/sources/search-types.ts'
+import type { SeoSource } from '../src/sources/seo-types.ts'
+import type { TrafficSource } from '../src/sources/traffic-types.ts'
 import { createStats } from '../src/stats.ts'
 
 export const TOKEN = 'a'.repeat(64)

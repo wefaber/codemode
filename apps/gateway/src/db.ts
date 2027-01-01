@@ -1,14 +1,6 @@
 import { Database } from 'bun:sqlite'
 
-/**
- * The gateway's own state: catalog and its change log (SPEC §10), tokens, audit rows (SPEC §9) and the budgets:
- * result bytes per day, calls per minute.
- */
-export function openDb(path: string): Database {
-  const db = new Database(path, { create: true })
-  db.exec('PRAGMA journal_mode = WAL')
-  db.exec('PRAGMA busy_timeout = 5000')
-  db.exec(`
+const SCHEMA = `
     CREATE TABLE IF NOT EXISTS products (
       product    TEXT PRIMARY KEY,
       major      INTEGER NOT NULL,
@@ -68,9 +60,11 @@ export function openDb(path: string): Database {
       calls      INTEGER NOT NULL,
       PRIMARY KEY (token_hash, minute)
     );
-  `)
-  // Additive migration for databases created before per-token limits / ingress (#30, #32): a NULL limit means
-  // "no per-token cap, use the global env limit"; a NULL ingress means "not recorded (pre-provision token)".
+  `
+
+/** Additive migration for databases created before per-token limits / ingress (#30, #32): a NULL limit means
+ * "no per-token cap, use the global env limit"; a NULL ingress means "not recorded (pre-provision token)". */
+function migrateTokens(db: Database) {
   const columns = new Set(
     db
       .query<{ name: string }, []>('PRAGMA table_info(tokens)')
@@ -85,5 +79,17 @@ export function openDb(path: string): Database {
   for (const [name, type] of Object.entries(added))
     if (!columns.has(name))
       db.exec(`ALTER TABLE tokens ADD COLUMN ${name} ${type}`)
+}
+
+/**
+ * The gateway's own state: catalog and its change log (SPEC §10), tokens, audit rows (SPEC §9) and the budgets:
+ * result bytes per day, calls per minute.
+ */
+export function openDb(path: string): Database {
+  const db = new Database(path, { create: true })
+  db.exec('PRAGMA journal_mode = WAL')
+  db.exec('PRAGMA busy_timeout = 5000')
+  db.exec(SCHEMA)
+  migrateTokens(db)
   return db
 }

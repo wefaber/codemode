@@ -6,15 +6,14 @@ import {
   type AdminContext,
 } from './adminContext.ts'
 import { AdminError } from './adminHttp.ts'
+import { ADMIN_SCOPE, type TokenStore } from './tokens.ts'
 import {
-  ADMIN_SCOPE,
   INGRESSES,
   MAX_BYTES_PER_DAY,
   MAX_CALLS_PER_MINUTE,
   parseIngress,
   type Ingress,
-  type TokenStore,
-} from './tokens.ts'
+} from './token-limits.ts'
 
 export const publishProduct = (
   ctx: AdminContext,

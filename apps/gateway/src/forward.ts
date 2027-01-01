@@ -18,24 +18,27 @@ export type ForwardDeps = {
 
 type Caller = Pick<Identity, 'tokenHash' | 'scopes' | 'label' | 'runId'>
 
+type Out = {
+  ok?: unknown
+  result?: unknown
+  truncated?: unknown
+  error?: { code?: unknown; message?: unknown }
+}
+
 const isCode = (code: unknown): code is WcmErrorCode =>
   (WCM_ERROR_CODES as readonly unknown[]).includes(code)
 
 const unavailable = (product: string) =>
   new OpError('PRODUCT_UNAVAILABLE', `${product} is not available right now`)
 
-/**
- * One operation of one product, as the product understands it: `POST <url>/codemode/execute` with code that calls
- * the operation, and the caller's identity signed. The product validates the input and applies the scope again; the
- * gateway never trusts itself to be the only gate.
- */
-async function callProduct(
+/** The product's answer to one forwarded call, so the body can be read even on an HTTP error status. */
+async function fetchProduct(
   deps: ForwardDeps,
   caller: Caller,
   entry: ProductEntry,
   id: string,
   input: unknown,
-): Promise<unknown> {
+): Promise<Response> {
   const code = `return await codemode.${id}(${JSON.stringify(input ?? {})})`
   let res: Response
   try {
@@ -59,45 +62,75 @@ async function callProduct(
     deps.onError(new Error(`HTTP ${res.status}`), `${entry.product}: ${id}`)
     throw unavailable(entry.product)
   }
+  return res
+}
 
-  // SPEC R8: a product that moved to a major the catalog does not know is refused, not guessed.
+/** SPEC R8: a product that moved to a major the catalog does not know is refused, not guessed. */
+function checkSpecVersion(entry: ProductEntry, res: Response) {
   const announced = res.headers.get('x-wcm-spec-version')
   if (announced && majorOf(announced) !== entry.major)
     throw new OpError(
       'SPEC_MISMATCH',
       `${entry.product} is on ${announced}, the catalog knows major ${entry.major}`,
     )
+}
 
-  let body: unknown
+async function readBody(
+  deps: ForwardDeps,
+  entry: ProductEntry,
+  res: Response,
+): Promise<Out> {
   try {
-    body = await res.json()
+    return (await res.json()) as Out
   } catch (err) {
     deps.onError(err, `${entry.product}: non-JSON`)
     throw unavailable(entry.product)
   }
-  const out = (body ?? {}) as {
-    ok?: unknown
-    result?: unknown
-    truncated?: unknown
-    error?: { code?: unknown; message?: unknown }
-  }
-  if (out.ok === true) {
-    if (out.truncated === true)
+}
+
+/** The product's `ok` reply verbatim; its failures mapped to the agent (identity refusals are ours, never theirs). */
+function unwrap(
+  deps: ForwardDeps,
+  entry: ProductEntry,
+  id: string,
+  res: Response,
+  body: Out,
+): unknown {
+  if (body.ok === true) {
+    if (body.truncated === true)
       throw new OpError(
         'LIMIT_REACHED',
         `${id} returned more than the product allows; ask for less`,
       )
-    return out.result ?? null
+    return body.result ?? null
   }
-  const code_ = out.error?.code
+  const code = body.error?.code
   const message =
-    typeof out.error?.message === 'string' ? out.error.message : id
-  if (res.status === 401 || code_ === 'UNAUTHENTICATED') {
+    typeof body.error?.message === 'string' ? body.error.message : id
+  if (res.status === 401 || code === 'UNAUTHENTICATED') {
     // The product refused the signed identity: a deployment problem, not something the agent can fix.
     deps.onError(new Error('identity rejected'), `${entry.product}: ${id}`)
     throw new OpError('HOST_ERROR', `${entry.product} rejected the gateway`)
   }
-  throw new OpError(isCode(code_) ? code_ : 'HOST_ERROR', message)
+  throw new OpError(isCode(code) ? code : 'HOST_ERROR', message)
+}
+
+/**
+ * One operation of one product, as the product understands it: `POST <url>/codemode/execute` with code that calls
+ * the operation, and the caller's identity signed. The product validates the input and applies the scope again; the
+ * gateway never trusts itself to be the only gate.
+ */
+async function callProduct(
+  deps: ForwardDeps,
+  caller: Caller,
+  entry: ProductEntry,
+  id: string,
+  input: unknown,
+): Promise<unknown> {
+  const res = await fetchProduct(deps, caller, entry, id, input)
+  checkSpecVersion(entry, res)
+  const body = await readBody(deps, entry, res)
+  return unwrap(deps, entry, id, res, body)
 }
 
 /**

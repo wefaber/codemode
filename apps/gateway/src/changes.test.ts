@@ -16,7 +16,8 @@ import {
   verifyIdentity,
 } from '@wefaber/codemode-mcp'
 import { createQuickJsSandbox } from '@wefaber/codemode-sandbox-quickjs'
-import { diffSpecs, NEW_FOR_MS, noticeFor } from './changes.ts'
+import { diffSpecs, noticeFor } from './changes.ts'
+import { NEW_FOR_MS } from './change-types.ts'
 import { createCatalog, parseSpec } from './catalog.ts'
 import type { GatewayConfig } from './config.ts'
 import { openDb } from './db.ts'

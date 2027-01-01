@@ -81,12 +81,15 @@
     },
     "packages/core": {
       "name": "@wefaber/codemode",
-      "version": "0.5.3",
+      "version": "0.5.4",
       "bin": {
         "wcm": "./src/bin.ts",
       },
       "dependencies": {
         "@sinclair/typebox": "^0.34.52",
+      },
+      "devDependencies": {
+        "quickjs-emscripten": "^0.32.0",
       },
     },
     "packages/from-mcp": {
@@ -103,14 +106,14 @@
     },
     "packages/mcp": {
       "name": "@wefaber/codemode-mcp",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "dependencies": {
         "@wefaber/codemode": "workspace:*",
       },
     },
     "packages/sandbox-quickjs": {
       "name": "@wefaber/codemode-sandbox-quickjs",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "dependencies": {
         "@wefaber/codemode": "workspace:*",
         "quickjs-emscripten": "^0.32.0",
@@ -118,7 +121,7 @@
     },
     "packages/sandbox-quickjs-wasm": {
       "name": "@wefaber/codemode-sandbox-quickjs-wasm",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "dependencies": {
         "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
         "@wefaber/codemode": "workspace:*",

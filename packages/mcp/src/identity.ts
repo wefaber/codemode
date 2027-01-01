@@ -69,12 +69,19 @@ export async function signIdentity(
   }
 }
 
-/** The identity in `headers` if the signature is valid and fresh, otherwise `null`. For products behind the gateway. */
-export async function verifyIdentity(
-  secret: string,
+type VerifyOpts = { now?: number; maxSkewMs?: number }
+
+/** Whether `timestamp` is within the accepted skew of now, in either direction. */
+function isFresh(timestamp: number, opts: VerifyOpts): boolean {
+  const now = opts.now ?? Date.now()
+  return Math.abs(now - timestamp) <= (opts.maxSkewMs ?? MAX_SKEW_MS)
+}
+
+/** The claimed identity and its signature bytes, when every header is present and the stamp is fresh. */
+function readIdentity(
   headers: Headers,
-  opts: { now?: number; maxSkewMs?: number } = {},
-): Promise<Identity | null> {
+  opts: VerifyOpts,
+): { identity: Identity; signature: Uint8Array<ArrayBuffer> } | null {
   if (headers.get('x-wcm-via') !== 'gateway') return null
   const tokenHash = headers.get('x-wcm-token-hash')
   const scopes = headers.get('x-wcm-scopes')
@@ -85,21 +92,41 @@ export async function verifyIdentity(
     return null
   const timestamp = Number(stamp)
   if (!Number.isFinite(timestamp)) return null
-  const now = opts.now ?? Date.now()
-  if (Math.abs(now - timestamp) > (opts.maxSkewMs ?? MAX_SKEW_MS)) return null
-  const identity: Identity = {
-    tokenHash,
-    scopes: scopes === '' ? [] : scopes.split(','),
-    label: headers.get('x-wcm-agent') || null,
-    runId,
-    timestamp,
+  if (!isFresh(timestamp, opts)) return null
+  return {
+    signature,
+    identity: {
+      tokenHash,
+      scopes: scopes === '' ? [] : scopes.split(','),
+      label: headers.get('x-wcm-agent') || null,
+      runId,
+      timestamp,
+    },
   }
+}
+
+async function signatureValid(
+  secret: string,
+  identity: Identity,
+  signature: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
   const key = await hmacKey(secret, 'verify')
-  const valid = await crypto.subtle.verify(
+  return crypto.subtle.verify(
     'HMAC',
     key,
     signature,
     enc.encode(payload(identity)),
   )
-  return valid ? identity : null
+}
+
+/** The identity in `headers` if the signature is valid and fresh, otherwise `null`. For products behind the gateway. */
+export async function verifyIdentity(
+  secret: string,
+  headers: Headers,
+  opts: VerifyOpts = {},
+): Promise<Identity | null> {
+  const read = readIdentity(headers, opts)
+  if (!read) return null
+  const valid = await signatureValid(secret, read.identity, read.signature)
+  return valid ? read.identity : null
 }
