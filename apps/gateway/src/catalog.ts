@@ -6,8 +6,19 @@ import {
   type Spec,
   type SpecOp,
 } from '@wefaber/codemode'
-import { createChangeLog, diffSpecs, toPublic, type ChangeLog } from './changes.ts'
-import { day, MAX_CHANGES, NEW_FOR_MS, type Change, type PublicChange } from './change-types.ts'
+import {
+  createChangeLog,
+  diffSpecs,
+  toPublic,
+  type ChangeLog,
+} from './changes.ts'
+import {
+  day,
+  MAX_CHANGES,
+  NEW_FOR_MS,
+  type Change,
+  type PublicChange,
+} from './change-types.ts'
 
 const PRODUCT = /^[a-z]+$/
 const OP_ID = /^[a-z]+\.[a-z]+\.[a-z][a-zA-Z]*$/
