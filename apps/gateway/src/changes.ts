@@ -7,50 +7,20 @@ import {
   type Spec,
   type SpecOp,
 } from '@wefaber/codemode'
+import {
+  day,
+  NEW_FOR_MS,
+  type Change,
+  type ChangeKind,
+  type PublicChange,
+} from './change-types.ts'
 
 /**
  * What the catalog tells agents about how it moves (SPEC §10): which operations were added, deprecated, brought
  * back or removed, and when. Recorded by `catalog publish` from the difference between the spec on record and the
  * new one, so nobody has to remember to write it.
  */
-export const CHANGE_KINDS = [
-  'added',
-  'deprecated',
-  'undeprecated',
-  'removed',
-] as const
-export type ChangeKind = (typeof CHANGE_KINDS)[number]
-
-/** One recorded change, as stored. `at` is epoch ms. */
-export type Change = {
-  product: string
-  op: string
-  scope: string
-  kind: ChangeKind
-  /** Product version that brought the change. */
-  version: string
-  /** The mark, for `deprecated`; the last one on record, for `removed`. */
-  deprecated: Deprecation | null
-  at: number
-}
-
-/** A change as agents and apps see it: dates as `YYYY-MM-DD`, empty fields left out. */
-export type PublicChange = {
-  at: string
-  product: string
-  op: string
-  kind: ChangeKind
-  version: string
-} & Deprecation
-
-/** An operation counts as `new` in `search` and in the `initialize` notice for this long after it was added. */
-export const NEW_FOR_MS = 14 * 86_400_000
-/** `spec.changes` keeps the newest entries only: enough for "what changed lately", bounded for the sandbox. */
-export const MAX_CHANGES = 200
-/** At most this many operation names in the `initialize` notice; the rest are counted. */
 const NOTICE_NAMES = 6
-
-export const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
 const sameMark = (a: Deprecation | undefined, b: Deprecation | undefined) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null)

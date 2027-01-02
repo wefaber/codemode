@@ -1,6 +1,6 @@
 {
   "name": "@wefaber/codemode-cli",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "stdio MCP bridge for WeFaber Code Mode: forwards search and execute to /codemode/*",
   "keywords": [
     "wefaber",

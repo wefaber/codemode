@@ -44,6 +44,9 @@ export type RunInput = {
   aliases?: Record<string, string>
 }
 
+/** The `RunInput` fields a low-level runner takes besides `code`, `host` and `limits` (`runSandboxed` in each adapter). */
+export type RunOptions = Pick<RunInput, 'name' | 'data' | 'aliases'>
+
 /** The sandbox contract (SPEC §5). Adapters: `quickjs`, `quickjs-wasm`, `dynamic-workers`. */
 export interface Sandbox {
   run(input: RunInput): Promise<RunResult>

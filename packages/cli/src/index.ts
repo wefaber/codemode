@@ -16,10 +16,17 @@ export type StdioOptions = {
   fetch?: typeof fetch
 }
 
+/** Trailing slashes removed from `url`, in linear time (no regex over user input, CodeQL js/polynomial-redos). */
+const stripTrailingSlashes = (url: string): string => {
+  let end = url.length
+  while (end > 0 && url[end - 1] === '/') end -= 1
+  return url.slice(0, end)
+}
+
 /** Reads newline-delimited JSON-RPC from `input` and answers on `write`. Resolves when `input` ends. */
 export async function runStdio(opts: StdioOptions): Promise<void> {
   const doFetch = opts.fetch ?? fetch
-  const base = opts.url.replace(/\/+$/, '')
+  const base = stripTrailingSlashes(opts.url)
   const info = { product: opts.product ?? 'wefaber' }
 
   const forward = async (kind: 'search' | 'execute', code: string) => {

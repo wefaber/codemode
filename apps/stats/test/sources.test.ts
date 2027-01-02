@@ -9,7 +9,7 @@ import {
   parseProductStats,
 } from '../src/sources/product.ts'
 import { createSeoSource, parsePage, parseRobots } from '../src/sources/seo.ts'
-import { SourceError } from '../src/sources/types.ts'
+import { SourceError } from '../src/sources/errors.ts'
 
 type Seen = { url: string; init: RequestInit }
 function fakeFetch(answer: (url: string, init: RequestInit) => Response) {

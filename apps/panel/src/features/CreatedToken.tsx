@@ -34,7 +34,7 @@ export function CreatedToken({
           aria-label="Token nuevo"
           value={made.token}
           onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 bg-transparent font-mono text-meta outline-none"
+          className="min-w-0 flex-1 rounded-control bg-transparent font-mono text-meta"
         />
         <Button onClick={onCopy}>
           {copied ? (

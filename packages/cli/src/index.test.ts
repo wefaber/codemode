@@ -3,11 +3,15 @@ import { harness } from '../../../tests/harness.ts'
 import { runStdio } from './index.ts'
 
 /** Drives the stdio bridge against the real handler: initialize, tools/list and a tools/call that creates an item. */
-async function session(lines: unknown[], token = 'write') {
+async function session(
+  lines: unknown[],
+  token = 'write',
+  url = 'https://todo.test',
+) {
   const h = harness()
   const out: string[] = []
   await runStdio({
-    url: 'https://todo.test',
+    url,
     token,
     product: 'todo',
     input: [lines.map((l) => `${JSON.stringify(l)}\n`).join('')],
@@ -77,6 +81,24 @@ describe('codemode-cli', () => {
       write: (l) => out.push(l),
     })
     expect(JSON.parse(out[0]!).error.code).toBe(-32700)
+  })
+
+  test('trailing slashes on the base URL are stripped before forwarding', async () => {
+    const { replies } = await session(
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'search', arguments: { code: 'return 1' } },
+        },
+      ],
+      'write',
+      'https://todo.test///',
+    )
+    expect(JSON.parse(replies[0].result.content[0].text)).toMatchObject({
+      ok: true,
+    })
   })
 
   test('an unreachable product is PRODUCT_UNAVAILABLE', async () => {

@@ -8,15 +8,17 @@ import {
 } from '@wefaber/codemode'
 import {
   createChangeLog,
-  day,
   diffSpecs,
+  toPublic,
+  type ChangeLog,
+} from './changes.ts'
+import {
+  day,
   MAX_CHANGES,
   NEW_FOR_MS,
-  toPublic,
   type Change,
-  type ChangeLog,
   type PublicChange,
-} from './changes.ts'
+} from './change-types.ts'
 
 const PRODUCT = /^[a-z]+$/
 const OP_ID = /^[a-z]+\.[a-z]+\.[a-z][a-zA-Z]*$/
@@ -82,15 +84,27 @@ const validateVersion = (version: unknown): string => {
   return version
 }
 
-const validateOp = (op: unknown, product: string, seen: Set<string>): void => {
-  if (!isObject(op)) throw new Error('every op must be an object')
-  const { id, scope, summary } = op
+const validateOpId = (
+  op: Record<string, unknown>,
+  product: string,
+  seen: Set<string>,
+): string => {
+  const { id } = op
   if (typeof id !== 'string' || !OP_ID.test(id))
     throw new Error(`invalid op id ${JSON.stringify(id)}`)
   if (!id.startsWith(`${product}.`))
     throw new Error(`${id} does not belong to product "${product}"`)
   if (seen.has(id)) throw new Error(`duplicate op ${id}`)
   seen.add(id)
+  return id
+}
+
+const validateOpShape = (
+  id: string,
+  op: Record<string, unknown>,
+  product: string,
+): void => {
+  const { scope, summary } = op
   if (
     typeof scope !== 'string' ||
     !SCOPE.test(scope) ||
@@ -101,6 +115,12 @@ const validateOp = (op: unknown, product: string, seen: Set<string>): void => {
   if (!isObject(op.input) || !isObject(op.output))
     throw new Error(`${id}: input and output must be schemas`)
   if (op.deprecated !== undefined) checkDeprecation(id, op.deprecated)
+}
+
+const validateOp = (op: unknown, product: string, seen: Set<string>): void => {
+  if (!isObject(op)) throw new Error('every op must be an object')
+  const id = validateOpId(op, product, seen)
+  validateOpShape(id, op, product)
 }
 
 /** A replacement in the same product must exist in the same spec; one in another product may not be published yet. */

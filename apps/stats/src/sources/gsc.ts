@@ -1,11 +1,7 @@
 import { createSign } from 'node:crypto'
-import {
-  SourceError,
-  statusError,
-  type SearchDay,
-  type SearchRow,
-  type SearchSource,
-} from './types.ts'
+import type { Range } from '../range.ts'
+import { SourceError, statusError } from './errors.ts'
+import type { SearchDay, SearchRow, SearchSource } from './search-types.ts'
 
 export type ServiceAccount = { client_email: string; private_key: string }
 
@@ -30,6 +26,143 @@ export function parseServiceAccount(raw: string): ServiceAccount {
   return { client_email: sa.client_email, private_key: sa.private_key }
 }
 
+type GscState = {
+  account: ServiceAccount
+  doFetch: typeof fetch
+  timeoutMs: number
+  now: () => number
+  token: { value: string; expires: number } | null
+}
+
+function signAssertion(state: GscState): string {
+  const iat = Math.floor(state.now() / 1000)
+  const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  const claims = b64url(
+    JSON.stringify({
+      iss: state.account.client_email,
+      scope: SCOPE,
+      aud: TOKEN_URL,
+      iat,
+      exp: iat + 3600,
+    }),
+  )
+  const signer = createSign('RSA-SHA256')
+  signer.update(`${head}.${claims}`)
+  const sig = signer.sign(state.account.private_key).toString('base64url')
+  return `${head}.${claims}.${sig}`
+}
+
+async function requestToken(state: GscState): Promise<string> {
+  const res = await state.doFetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: signAssertion(state),
+    }),
+    signal: AbortSignal.timeout(state.timeoutMs),
+  })
+  if (!res.ok) throw statusError(res.status)
+  const body = (await res.json()) as {
+    access_token?: string
+    expires_in?: number
+  }
+  if (typeof body.access_token !== 'string')
+    throw new SourceError('bad_response')
+  state.token = {
+    value: body.access_token,
+    expires: state.now() + (body.expires_in ?? 3600) * 1000,
+  }
+  return state.token.value
+}
+
+async function accessToken(state: GscState): Promise<string> {
+  if (state.token && state.token.expires - 60_000 > state.now())
+    return state.token.value
+  return requestToken(state)
+}
+
+function numericField(r: Record<string, unknown>, k: string): number {
+  const v = r[k]
+  if (typeof v !== 'number' || !Number.isFinite(v))
+    throw new SourceError('bad_response')
+  return v
+}
+
+type QueryRow = { keys: string[]; row: Omit<SearchRow, 'key'> }
+
+function queryRow(r: Record<string, unknown>): QueryRow {
+  const keys = r.keys
+  if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string'))
+    throw new SourceError('bad_response')
+  return {
+    keys: keys as string[],
+    row: {
+      clicks: numericField(r, 'clicks'),
+      impressions: numericField(r, 'impressions'),
+      ctr: numericField(r, 'ctr'),
+      position: numericField(r, 'position'),
+    },
+  }
+}
+
+async function query(
+  state: GscState,
+  property: string,
+  body: Record<string, unknown>,
+): Promise<QueryRow[]> {
+  const res = await state.doFetch(
+    `${API}/${encodeURIComponent(property)}/searchAnalytics/query`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await accessToken(state)}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(state.timeoutMs),
+    },
+  )
+  if (!res.ok) throw statusError(res.status)
+  const json = (await res.json()) as { rows?: unknown }
+  if (json.rows === undefined) return []
+  if (!Array.isArray(json.rows)) throw new SourceError('bad_response')
+  return json.rows.map((r: Record<string, unknown>) => queryRow(r))
+}
+
+const rangeBody = (range: Range, dimensions: string[], rowLimit: number) => ({
+  startDate: range.from,
+  endDate: range.to,
+  dimensions,
+  rowLimit,
+})
+
+async function dailyRows(
+  state: GscState,
+  property: string,
+  range: Range,
+): Promise<SearchDay[]> {
+  const rows = await query(state, property, rangeBody(range, ['date'], 500))
+  return rows
+    .map(({ keys, row }) => ({ date: keys[0]!, ...row }))
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
+}
+
+async function topRows(
+  state: GscState,
+  property: string,
+  range: Range,
+  dimension: 'query' | 'page',
+  limit: number,
+): Promise<SearchRow[]> {
+  const rows = await query(
+    state,
+    property,
+    rangeBody(range, [dimension], limit),
+  )
+  return rows.map(({ keys, row }) => ({ key: keys[0]!, ...row }))
+}
+
 /**
  * Search Console through a service account (JWT bearer grant, read-only scope). The access token is reused until a
  * minute before it expires. Each request has its own timeout so one slow call can't eat the whole run.
@@ -40,112 +173,16 @@ export function createGscSource(opts: {
   timeoutMs?: number
   now?: () => number
 }): SearchSource {
-  const doFetch = opts.fetch ?? fetch
-  const timeoutMs = opts.timeoutMs ?? 6_000
-  const now = opts.now ?? Date.now
-  let token: { value: string; expires: number } | null = null
-
-  async function accessToken(): Promise<string> {
-    if (token && token.expires - 60_000 > now()) return token.value
-    const iat = Math.floor(now() / 1000)
-    const head = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
-    const claims = b64url(
-      JSON.stringify({
-        iss: opts.account.client_email,
-        scope: SCOPE,
-        aud: TOKEN_URL,
-        iat,
-        exp: iat + 3600,
-      }),
-    )
-    const signer = createSign('RSA-SHA256')
-    signer.update(`${head}.${claims}`)
-    const sig = signer.sign(opts.account.private_key).toString('base64url')
-    const res = await doFetch(TOKEN_URL, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: `${head}.${claims}.${sig}`,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!res.ok) throw statusError(res.status)
-    const body = (await res.json()) as {
-      access_token?: string
-      expires_in?: number
-    }
-    if (typeof body.access_token !== 'string')
-      throw new SourceError('bad_response')
-    token = {
-      value: body.access_token,
-      expires: now() + (body.expires_in ?? 3600) * 1000,
-    }
-    return token.value
+  const state: GscState = {
+    account: opts.account,
+    doFetch: opts.fetch ?? fetch,
+    timeoutMs: opts.timeoutMs ?? 6_000,
+    now: opts.now ?? Date.now,
+    token: null,
   }
-
-  async function query(
-    property: string,
-    body: Record<string, unknown>,
-  ): Promise<{ keys: string[]; row: Omit<SearchRow, 'key'> }[]> {
-    const res = await doFetch(
-      `${API}/${encodeURIComponent(property)}/searchAnalytics/query`,
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${await accessToken()}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      },
-    )
-    if (!res.ok) throw statusError(res.status)
-    const json = (await res.json()) as { rows?: unknown }
-    if (json.rows === undefined) return []
-    if (!Array.isArray(json.rows)) throw new SourceError('bad_response')
-    return json.rows.map((r: Record<string, unknown>) => {
-      const num = (k: string) => {
-        const v = r[k]
-        if (typeof v !== 'number' || !Number.isFinite(v))
-          throw new SourceError('bad_response')
-        return v
-      }
-      const keys = r.keys
-      if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string'))
-        throw new SourceError('bad_response')
-      return {
-        keys: keys as string[],
-        row: {
-          clicks: num('clicks'),
-          impressions: num('impressions'),
-          ctr: num('ctr'),
-          position: num('position'),
-        },
-      }
-    })
-  }
-
   return {
-    async daily(property, range): Promise<SearchDay[]> {
-      const rows = await query(property, {
-        startDate: range.from,
-        endDate: range.to,
-        dimensions: ['date'],
-        rowLimit: 500,
-      })
-      return rows
-        .map(({ keys, row }) => ({ date: keys[0]!, ...row }))
-        .sort((a, b) => (a.date < b.date ? -1 : 1))
-    },
-    async top(property, range, dimension, limit): Promise<SearchRow[]> {
-      const rows = await query(property, {
-        startDate: range.from,
-        endDate: range.to,
-        dimensions: [dimension],
-        rowLimit: limit,
-      })
-      return rows.map(({ keys, row }) => ({ key: keys[0]!, ...row }))
-    },
+    daily: (property, range) => dailyRows(state, property, range),
+    top: (property, range, dimension, limit) =>
+      topRows(state, property, range, dimension, limit),
   }
 }

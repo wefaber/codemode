@@ -1,6 +1,7 @@
 import { Type, type TProperties } from '@sinclair/typebox'
 import { createRegistry, defineOp } from '@wefaber/codemode'
-import type { SectionName, Stats } from './stats.ts'
+import type { Stats } from './stats.ts'
+import type { SectionName } from './stats-types.ts'
 
 /** What every handler receives. The service layer is built once at startup; nothing here is per token. */
 export type StatsCtx = { stats: Stats }

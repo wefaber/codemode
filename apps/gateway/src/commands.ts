@@ -10,13 +10,8 @@ import {
   readManifest,
   vacuumBackup,
 } from './manifest.ts'
-import {
-  createTokenStore,
-  INGRESSES,
-  parseIngress,
-  type Ingress,
-  type TokenStore,
-} from './tokens.ts'
+import { createTokenStore, type TokenStore } from './tokens.ts'
+import { INGRESSES, parseIngress, type Ingress } from './token-limits.ts'
 
 function parse(argv: string[]) {
   const pos: string[] = []

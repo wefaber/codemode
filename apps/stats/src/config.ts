@@ -58,6 +58,79 @@ function httpsUrl(value: unknown, where: string): string {
   return u.toString()
 }
 
+function parseSiteId(
+  s: Record<string, unknown>,
+  where: string,
+  seen: Set<string>,
+): string {
+  const id = s?.id
+  if (typeof id !== 'string' || !SITE_ID.test(id))
+    throw new Error(`${where}: id must be lowercase letters, digits or -`)
+  if (seen.has(id)) throw new Error(`${where}: duplicate id "${id}"`)
+  seen.add(id)
+  return id
+}
+
+function parseGscField(s: Record<string, unknown>, where: string) {
+  const gsc = s.gsc as Record<string, unknown> | undefined
+  if (gsc && (typeof gsc.property !== 'string' || !gsc.property))
+    throw new Error(`${where}: gsc.property is missing`)
+  return gsc ? { property: gsc.property as string } : null
+}
+
+function parseCloudflareField(s: Record<string, unknown>, where: string) {
+  const cf = s.cloudflare as Record<string, unknown> | undefined
+  if (cf && (typeof cf.zoneTag !== 'string' || !ZONE_TAG.test(cf.zoneTag)))
+    throw new Error(`${where}: cloudflare.zoneTag must be the 32-char zone id`)
+  if (cf?.host !== undefined && cf.host !== null)
+    if (typeof cf.host !== 'string' || !HOST.test(cf.host))
+      throw new Error(`${where}: cloudflare.host must be a bare hostname`)
+  if (!cf) return null
+  return {
+    zoneTag: cf.zoneTag as string,
+    host: (cf.host as string | undefined) ?? null,
+  }
+}
+
+function parseProductField(
+  s: Record<string, unknown>,
+  where: string,
+  env: Record<string, string | undefined>,
+) {
+  const product = s.product as Record<string, unknown> | undefined
+  if (
+    product &&
+    (typeof product.tokenEnv !== 'string' || !ENV_NAME.test(product.tokenEnv))
+  )
+    throw new Error(
+      `${where}: product.tokenEnv must look like STATS_SOURCE_TOKEN_<NAME>`,
+    )
+  if (!product) return null
+  return {
+    url: httpsUrl(product.url, `${where}.product`),
+    tokenEnv: product.tokenEnv as string,
+    token: env[product.tokenEnv as string]?.trim() || null,
+  }
+}
+
+function parseSiteRecord(
+  s: Record<string, unknown>,
+  i: number,
+  env: Record<string, string | undefined>,
+  seen: Set<string>,
+): Site {
+  const where = `sites[${i}]`
+  const id = parseSiteId(s, where, seen)
+  return {
+    id,
+    name: typeof s.name === 'string' && s.name ? s.name : id,
+    url: httpsUrl(s.url, where),
+    gsc: parseGscField(s, where),
+    cloudflare: parseCloudflareField(s, where),
+    product: parseProductField(s, where, env),
+  }
+}
+
 /** Validates the sites file. Product tokens are looked up by the env var name it gives, never stored in it. */
 export function parseSites(
   raw: string,
@@ -72,52 +145,9 @@ export function parseSites(
   const list = (parsed as { sites?: unknown })?.sites
   if (!Array.isArray(list)) throw new Error('sites file needs a "sites" array')
   const seen = new Set<string>()
-  return list.map((s: Record<string, unknown>, i) => {
-    const where = `sites[${i}]`
-    const id = s?.id
-    if (typeof id !== 'string' || !SITE_ID.test(id))
-      throw new Error(`${where}: id must be lowercase letters, digits or -`)
-    if (seen.has(id)) throw new Error(`${where}: duplicate id "${id}"`)
-    seen.add(id)
-    const gsc = s.gsc as Record<string, unknown> | undefined
-    const cf = s.cloudflare as Record<string, unknown> | undefined
-    const product = s.product as Record<string, unknown> | undefined
-    if (gsc && (typeof gsc.property !== 'string' || !gsc.property))
-      throw new Error(`${where}: gsc.property is missing`)
-    if (cf && (typeof cf.zoneTag !== 'string' || !ZONE_TAG.test(cf.zoneTag)))
-      throw new Error(
-        `${where}: cloudflare.zoneTag must be the 32-char zone id`,
-      )
-    if (cf?.host !== undefined && cf.host !== null)
-      if (typeof cf.host !== 'string' || !HOST.test(cf.host))
-        throw new Error(`${where}: cloudflare.host must be a bare hostname`)
-    if (
-      product &&
-      (typeof product.tokenEnv !== 'string' || !ENV_NAME.test(product.tokenEnv))
-    )
-      throw new Error(
-        `${where}: product.tokenEnv must look like STATS_SOURCE_TOKEN_<NAME>`,
-      )
-    return {
-      id,
-      name: typeof s.name === 'string' && s.name ? s.name : id,
-      url: httpsUrl(s.url, where),
-      gsc: gsc ? { property: gsc.property as string } : null,
-      cloudflare: cf
-        ? {
-            zoneTag: cf.zoneTag as string,
-            host: (cf.host as string | undefined) ?? null,
-          }
-        : null,
-      product: product
-        ? {
-            url: httpsUrl(product.url, `${where}.product`),
-            tokenEnv: product.tokenEnv as string,
-            token: env[product.tokenEnv as string]?.trim() || null,
-          }
-        : null,
-    }
-  })
+  return list.map((s: Record<string, unknown>, i) =>
+    parseSiteRecord(s, i, env, seen),
+  )
 }
 
 export function loadConfig(

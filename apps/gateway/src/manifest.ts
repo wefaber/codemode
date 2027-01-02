@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Database } from 'bun:sqlite'
 import type { Catalog, ProductEntry } from './catalog.ts'
-import type { Ingress, TokenStore } from './tokens.ts'
+import type { TokenStore } from './tokens.ts'
+import type { Ingress } from './token-limits.ts'
 
 /** One product in the export manifest: exactly what `catalog publish <spec> --url <url>` consumes. */
 export type ExportedProduct = { spec: ProductEntry['spec']; url: string }
