@@ -139,6 +139,19 @@ const callFor =
     return await op.handler(ctx, input as never)
   }
 
+/**
+ * Segments that must never become path parts of the host API tree: assigning `__proto__` would retarget the bucket's
+ * prototype instead of creating an own property, and `constructor`/`prototype` would shadow them (CodeQL
+ * js/prototype-polluting-assignment). Op ids are validated (`product.resource.verb`, lowercase), so this is defence
+ * in depth for anything that reaches `hostFor` without `defineOp`'s check.
+ */
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const assertSafeSegment = (part: string): void => {
+  if (UNSAFE_SEGMENTS.has(part))
+    throw new Error(`Unsafe op id segment "${part}"`)
+}
+
 function bindOp<Ctx>(
   bucket: HostApi,
   part: string,
@@ -167,14 +180,16 @@ const hostFor =
     call: Registry<Ctx>['call'],
   ): Registry<Ctx>['host'] =>
   (scopes, ctx, hooks: HostHooks = {}) => {
-    const api: HostApi = {}
+    // Null-prototype buckets: even a missed guard cannot reach Object.prototype (CodeQL prototype pollution).
+    const api: HostApi = Object.create(null) as HostApi
     // Every op gets a function, in or out of scope: one outside the token's scopes throws FORBIDDEN (R5) instead of
     // being "not a function" (CODE_ERROR). `search` still lists only `visible(scopes)`.
     for (const op of ops) {
       const path = op.id.split('.')
+      for (const part of path) assertSafeSegment(part)
       let bucket = api
       for (const part of path.slice(0, -1))
-        bucket = (bucket[part] ??= {}) as HostApi
+        bucket = (bucket[part] ??= Object.create(null)) as HostApi
       bindOp(
         bucket,
         path.at(-1)!,

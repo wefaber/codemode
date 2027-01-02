@@ -58,14 +58,24 @@ function remote(op: string) {
     })
 }
 
+/**
+ * Segments that must never become path parts of the host API tree: assigning `__proto__` would retarget the bucket's
+ * prototype instead of creating an own property, and `constructor`/`prototype` would shadow them (CodeQL
+ * js/prototype-polluting-assignment). The ops arrive in a message, so the worker does not trust them even though the
+ * host builds them from its own registry.
+ */
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+
 /** `['checklist.items.create']` becomes `{ checklist: { items: { create } } }`. */
 function hostApi(ops: string[]): HostApi {
-  const api: HostApi = {}
+  // Null-prototype buckets: even a missed guard cannot reach Object.prototype (CodeQL prototype pollution).
+  const api: HostApi = Object.create(null) as HostApi
   for (const op of ops) {
     const path = op.split('.')
+    if (path.some((part) => UNSAFE_SEGMENTS.has(part))) continue
     let bucket = api
     for (const part of path.slice(0, -1))
-      bucket = (bucket[part] ??= {}) as HostApi
+      bucket = (bucket[part] ??= Object.create(null)) as HostApi
     bucket[path.at(-1)!] = remote(op)
   }
   return api

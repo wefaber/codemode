@@ -152,6 +152,25 @@ describe('host', () => {
     expect(await items.list!()).toBeNull()
     expect(called).toEqual(['todo.items.list'])
   })
+
+  test('host buckets are null-prototype and unsafe id segments never pollute Object.prototype', () => {
+    const api = registry.host(['todo:read'], null)
+    expect(Object.getPrototypeOf(api)).toBeNull()
+    const items = (api.todo as Record<string, unknown>)?.items as object
+    expect(Object.getPrototypeOf(items)).toBeNull()
+    // Defence in depth past defineOp: a forged op whose id carries __proto__ as a segment is refused at host build.
+    const forged = {
+      ...ops[0]!,
+      id: 'todo.__proto__.list',
+    } as (typeof ops)[number]
+    const bad = createRegistry({
+      product: 'todo',
+      version: '1.0.0',
+      ops: [forged],
+    })
+    expect(() => bad.host(['todo:read'], null)).toThrow(/Unsafe op id segment/)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
 })
 
 describe('allows', () => {
